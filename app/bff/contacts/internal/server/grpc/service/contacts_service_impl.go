@@ -361,3 +361,35 @@ func (s *Service) ContactsUpdateContactNote(ctx context.Context, request *mtprot
 	c.Logger.Debugf("contacts.updateContactNote - reply: {%s}", r)
 	return r, err
 }
+
+// ice9: layer 232's no-paid-messages token methods, refused by their handlers (#298)
+
+// ContactsExportNoPaidMessagesToken
+// contacts.exportNoPaidMessagesToken#83c586ae flags:# revoke:flags.0?true temporary:flags.1?true = ExportedNoPaidMessagesToken;
+func (s *Service) ContactsExportNoPaidMessagesToken(ctx context.Context, request *mtproto.TLContactsExportNoPaidMessagesToken) (*mtproto.ExportedNoPaidMessagesToken, error) {
+	c := core.New(ctx, s.svcCtx)
+	c.Logger.Debugf("contacts.exportNoPaidMessagesToken - metadata: {%s}, request: {%s}", c.MD, request)
+
+	r, err := c.ContactsExportNoPaidMessagesToken(request)
+	if err != nil {
+		return nil, err
+	}
+
+	c.Logger.Debugf("contacts.exportNoPaidMessagesToken - reply: {%s}", r)
+	return r, err
+}
+
+// ContactsImportNoPaidMessagesToken
+// contacts.importNoPaidMessagesToken#35a7c6ca user_id:InputUser token:string = User;
+func (s *Service) ContactsImportNoPaidMessagesToken(ctx context.Context, request *mtproto.TLContactsImportNoPaidMessagesToken) (*mtproto.User, error) {
+	c := core.New(ctx, s.svcCtx)
+	c.Logger.Debugf("contacts.importNoPaidMessagesToken - metadata: {%s}, request: {%s}", c.MD, request)
+
+	r, err := c.ContactsImportNoPaidMessagesToken(request)
+	if err != nil {
+		return nil, err
+	}
+
+	c.Logger.Debugf("contacts.importNoPaidMessagesToken - reply: {%s}", r)
+	return r, err
+}

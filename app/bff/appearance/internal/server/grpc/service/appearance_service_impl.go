@@ -201,3 +201,35 @@ func (s *Service) ChannelsUpdateColor(ctx context.Context, request *mtproto.TLCh
 	c.Logger.Debugf("channels.updateColor - reply: {%s}", r)
 	return r, err
 }
+
+// ice9: layer 232's share theme methods (#298)
+
+// MessagesGetShareThemeBackdrops
+// messages.getShareThemeBackdrops#f4599ef2 hash:int = ShareThemeBackdrops;
+func (s *Service) MessagesGetShareThemeBackdrops(ctx context.Context, request *mtproto.TLMessagesGetShareThemeBackdrops) (*mtproto.ShareThemeBackdrops, error) {
+	c := core.New(ctx, s.svcCtx)
+	c.Logger.Debugf("messages.getShareThemeBackdrops - metadata: {%s}, request: {%s}", c.MD, request)
+
+	r, err := c.MessagesGetShareThemeBackdrops(request)
+	if err != nil {
+		return nil, err
+	}
+
+	c.Logger.Debugf("messages.getShareThemeBackdrops - reply: {%s}", r)
+	return r, err
+}
+
+// MessagesSetShareTheme
+// messages.setShareTheme#698a9b1a peer:InputPeer theme:ShareTheme = Bool;
+func (s *Service) MessagesSetShareTheme(ctx context.Context, request *mtproto.TLMessagesSetShareTheme) (*mtproto.Bool, error) {
+	c := core.New(ctx, s.svcCtx)
+	c.Logger.Debugf("messages.setShareTheme - metadata: {%s}, request: {%s}", c.MD, request)
+
+	r, err := c.MessagesSetShareTheme(request)
+	if err != nil {
+		return nil, err
+	}
+
+	c.Logger.Debugf("messages.setShareTheme - reply: {%s}", r)
+	return r, err
+}
