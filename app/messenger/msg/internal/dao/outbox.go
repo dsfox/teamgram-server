@@ -225,6 +225,7 @@ func (d *Dao) sendMessageToOutbox(ctx context.Context, fromId int64, peer *mtpro
 			Message_MESSAGE: outMsgBox.Message,
 			Pts_INT32:       pts,
 			PtsCount:        1,
+			RandomId:        outMsgBox.RandomId, // ice9: getDifference tells the sender which draft this was (#301)
 		}).To_Update())
 		if err != nil {
 			result.Err = err
@@ -654,6 +655,7 @@ func (d *Dao) sendMessageToOutboxV1(ctx context.Context, fromId int64, peer *mtp
 				Message_MESSAGE: outMsgBox.Message,
 				Pts_INT32:       outMsgBox.Pts,
 				PtsCount:        outMsgBox.PtsCount,
+				RandomId:        outMsgBox.RandomId, // ice9: getDifference tells the sender which draft this was (#301)
 			}).To_Update())
 			if err != nil {
 				result.Err = err
@@ -762,6 +764,7 @@ func (d *Dao) sendMessageToOutboxV2(ctx context.Context, fromId int64, peer *mtp
 			Message_MESSAGE: message,
 			Pts_INT32:       pts,
 			PtsCount:        1,
+			RandomId:        outboxMessage.RandomId, // ice9: getDifference tells the sender which draft this was (#301)
 		}).To_Update()); err != nil {
 			logx.WithContext(ctx).Errorf("sendMessageToOutboxV2 - AddToPtsQueueE error, user_id: %d, pts: %d, err: %v", fromId, pts, err)
 		}

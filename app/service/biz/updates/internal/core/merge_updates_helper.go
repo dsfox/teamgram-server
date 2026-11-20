@@ -64,6 +64,7 @@ func (m *mergeUpdatesHelper) merge(update *mtproto.Update, pts int32) {
 	case mtproto.Predicate_updateNewMessage:
 		// updateNewMessage#1f2b0afd message:Message pts:int pts_count:int = Update;
 		m.newMessages = append(m.newMessages, update.Message_MESSAGE)
+		m.tellSender(update) // ice9: the sender learns which of its drafts arrived, as Telegram's server tells it (#301)
 	case mtproto.Predicate_updateDeleteMessages:
 		// updateDeleteMessages#a20db0e5 messages:Vector<int> pts:int pts_count:int = Update;
 		if m.deleteMessages == nil {
