@@ -35,6 +35,7 @@ func (c *ContactsCore) ContactsImportContacts(in *mtproto.TLContactsImportContac
 		names    = make(map[int64]*mtproto.InputContact, len(in.GetContacts()))
 	)
 
+	region := c.importerRegion() // ice9: a number is read the way the importer's phone dials it (#303)
 	for _, contact := range in.GetContacts() {
 		if contact.GetPhone() == "" {
 			continue
@@ -42,7 +43,7 @@ func (c *ContactsCore) ContactsImportContacts(in *mtproto.TLContactsImportContac
 		phoneContact := contact
 
 		id, err := c.svcCtx.Dao.UserClient.UserGetUserIdByPhone(c.ctx, &userpb.TLUserGetUserIdByPhone{
-			Phone: normalizePhone(phoneContact.GetPhone()),
+			Phone: addressBookNumber(phoneContact.GetPhone(), region), // ice9: 8... and 961... find +7 961... (#303)
 		})
 		if err != nil || id.GetV() == 0 {
 			// The number is not registered, which is normal for an address book.
@@ -88,7 +89,7 @@ func (c *ContactsCore) ContactsImportContacts(in *mtproto.TLContactsImportContac
 			Id:                       id,
 			FirstName:                contact.GetFirstName(),
 			LastName:                 contact.GetLastName(),
-			Phone:                    normalizePhone(contact.GetPhone()),
+			Phone:                    addressBookNumber(contact.GetPhone(), region), // ice9: kept as found (#303)
 		}); err != nil {
 			// ice9: a failed contact goes to retry_contacts, the import goes on
 			c.Logger.Errorf("contacts.importContacts - adding %d: %v", id, err)
