@@ -464,6 +464,13 @@ func ice9FakeAnswer(ctx context.Context, md *metadata.RpcMetadata, object mtprot
 			Datas: []*mtproto.RecentStory{},
 		}, nil
 
+	case "TLStoriesGetChatsToSend":
+		// Asked at startup and refused as an enterprise feature until 23
+		// November (#306). No stories here, so there is nowhere to post one.
+		return mtproto.MakeTLMessagesChats(&mtproto.Messages_Chats{
+			Chats: []*mtproto.Chat{},
+		}).To_Messages_Chats(), nil
+
 	case "TLChannelsGetAdminedPublicChannels":
 		return mtproto.MakeTLMessagesChats(&mtproto.Messages_Chats{
 			Chats: []*mtproto.Chat{},

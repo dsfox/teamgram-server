@@ -118,6 +118,7 @@ func stubRequests() []mtproto.TLObject {
 		&mtproto.TLMessagesGetSavedReactionTags{},
 		&mtproto.TLMessagesGetStickerSet{},
 		&mtproto.TLChannelsGetAdminedPublicChannels{},
+		&mtproto.TLStoriesGetChatsToSend{},
 		&mtproto.TLHelpGetPremiumPromo{},
 		&mtproto.TLLangpackGetDifference{},
 		&mtproto.TLLangpackGetLangPack{},
