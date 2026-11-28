@@ -194,5 +194,5 @@ func (c *MessagesCore) MessagesGetHistory(in *mtproto.TLMessagesGetHistory) (*mt
 	//	}).To_Messages_Messages()
 	//}
 
-	return rValues, nil
+	return c.loggedHistory(in, peer, rValues), nil // ice9: the log names the chat and the ids answered (#305)
 }

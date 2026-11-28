@@ -240,5 +240,5 @@ func (c *DialogsCore) MessagesGetPeerDialogs(in *mtproto.TLMessagesGetPeerDialog
 			return []*mtproto.Chat{}
 		})
 
-	return messageDialogs.ToMessagesPeerDialogs(state), nil
+	return c.loggedPeerDialogs(in, messageDialogs.ToMessagesPeerDialogs(state)), nil // ice9: the log names each dialog (#305)
 }
