@@ -68,6 +68,9 @@ func incomingMessagePeer(userId int64, ups *mtproto.Updates) (*mtproto.PeerUtil,
 			}
 			// Service messages ("you were added to a group") carry no text, yet
 			// they are worth a notification — the person should learn about it.
+			if knownAlready(msg) {
+				return
+			}
 			if p := mtproto.FromPeer(msg.GetPeerId()); p != nil {
 				peer = p
 				msgId = msg.GetId()
@@ -76,4 +79,22 @@ func incomingMessagePeer(userId int64, ups *mtproto.Updates) (*mtproto.PeerUtil,
 	})
 
 	return peer, msgId
+}
+
+// knownAlready is a message the person learned of before it was written: the
+// entry a call leaves in the chat when it ends (#304). Written as the caller's
+// message, it reaches the callee as incoming, and woke the phone of somebody
+// who had been talking on that call a second before - whoever hung up. Only a
+// call the callee never took part in is news: missed (the caller gave up while
+// it rang - phone.discardCall writes it so) or busy (they were on another).
+func knownAlready(msg *mtproto.Message) bool {
+	action := msg.GetAction()
+	if action == nil || action.GetPredicateName() != mtproto.Predicate_messageActionPhoneCall {
+		return false
+	}
+	switch action.GetReason().GetPredicateName() {
+	case mtproto.Predicate_phoneCallDiscardReasonMissed, mtproto.Predicate_phoneCallDiscardReasonBusy:
+		return false
+	}
+	return true
 }
