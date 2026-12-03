@@ -109,11 +109,13 @@ func main() {
 			continue
 		}
 		message := mtproto.MakeTLMessage(&mtproto.Message{
-			Out:     true,
-			Date:    int32(time.Now().Unix()),
-			FromId:  mtproto.MakePeerUser(ServiceUserId),
-			PeerId:  mtproto.MakeTLPeerUser(&mtproto.Peer{UserId: owner}).To_Peer(),
-			Message: "Server problem: " + text,
+			Out:    true,
+			Date:   int32(time.Now().Unix()),
+			FromId: mtproto.MakePeerUser(ServiceUserId),
+			PeerId: mtproto.MakeTLPeerUser(&mtproto.Peer{UserId: owner}).To_Peer(),
+			// The words as given: the health check heads its own as a server
+			// problem, and the evening build's good news is not one (#314).
+			Message: text,
 		}).To_Message()
 		_, err = msg.MsgPushUserMessage(ctx, &msgpb.TLMsgPushUserMessage{
 			UserId:    ServiceUserId,
