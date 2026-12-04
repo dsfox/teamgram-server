@@ -300,12 +300,12 @@ func CreateMTProtoCodec(conn CodecReader) (Codec, error) {
 		tmp[i] = obfuscatedBuf[55-i]
 	}
 
-	e, err := crypto.NewAesCTR128Encrypt(tmp[:32], tmp[32:48])
+	e, err := crypto.NewAesCTR128Encrypt(keyWithSecret(conn, tmp[:32]), tmp[32:48]) // ice9: a fake-TLS connection mixes its secret into the keys (#96)
 	if err != nil {
 		return nil, fmt.Errorf("%w: create decrypt crypto failed", ErrProtoDecrypt)
 	}
 
-	d, err := crypto.NewAesCTR128Encrypt(obfuscatedBuf[8:40], obfuscatedBuf[40:56])
+	d, err := crypto.NewAesCTR128Encrypt(keyWithSecret(conn, obfuscatedBuf[8:40]), obfuscatedBuf[40:56]) // ice9: a fake-TLS connection mixes its secret into the keys (#96)
 	if err != nil {
 		return nil, fmt.Errorf("%w: create encrypt crypto failed", ErrProtoDecrypt)
 	}

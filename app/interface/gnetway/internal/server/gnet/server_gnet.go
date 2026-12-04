@@ -148,6 +148,7 @@ func (s *Server) OnClose(c gnet.Conn, err error) (action gnet.Action) {
 
 	defer func() {
 		s.timeoutWheel.Remove(c.ConnId(), ctx.closeDate)
+		ctx.closeFakeTLS() // ice9: a splice to the fallback site ends with its connection (#96)
 		if ctx.wsCodec != nil {
 			ctx.wsCodec.Conn.Release()
 			ctx.wsCodec = nil
@@ -322,7 +323,7 @@ func (s *Server) onEncryptedMessage(c gnet.Conn, ctx *connContext, authKey *auth
 			if ctx.websocket {
 				_ = wsutil.WriteServerBinary(c, ackData)
 			} else {
-				_, _ = c.Write(ackData)
+				_, _ = c.Write(ctx.tlsWrap(ackData)) // ice9: inside a TLS record on a fake-TLS connection (#96)
 			}
 		}
 		metricQuickAck.Inc()
@@ -575,6 +576,7 @@ func UnThreadSafeWrite(c gnet.Conn, msg interface{}) error {
 		logx.Errorf("conn(%s) ctx.codec.Encode(c, msg) - error: %v ", c, err)
 		return err
 	}
+	data = ctx.tlsWrap(data) // ice9: inside TLS records on a fake-TLS connection (#96)
 
 	if ctx.websocket {
 		// This is the echo server

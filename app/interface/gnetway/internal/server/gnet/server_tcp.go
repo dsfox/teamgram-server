@@ -26,6 +26,10 @@ import (
 )
 
 func (s *Server) onTcpData(ctx *connContext, c gnet.Conn) (action gnet.Action) {
+	// ice9: a fake-TLS opening, and everything that comes after one (#96)
+	if handled, action := s.fakeTLSIn(ctx, c); handled {
+		return action
+	}
 	if ctx.codec == nil {
 		// ice9: answers the plain HTTP GET /key with the server's own key (#244)
 		if buf, _ := c.Peek(-1); len(buf) > 0 {

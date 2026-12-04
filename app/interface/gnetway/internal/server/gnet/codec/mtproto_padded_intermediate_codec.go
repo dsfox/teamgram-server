@@ -56,7 +56,7 @@ func (c *PaddedIntermediateCodec) Encode(conn CodecWriter, msg interface{}) ([]b
 
 	paddingLen := rand2.Int() % 16
 	buf := make([]byte, 4+len(rawMsg.Payload)+paddingLen)
-	binary.LittleEndian.PutUint32(buf, uint32(len(rawMsg.Payload)))
+	binary.LittleEndian.PutUint32(buf, uint32(len(rawMsg.Payload)+paddingLen)) // ice9: the length counts the padding, or the client reads it as the next length (#96)
 	copy(buf[4:], rawMsg.Payload)
 	if paddingLen > 0 {
 		_, _ = rand.Read(buf[4+len(rawMsg.Payload):])
@@ -96,7 +96,7 @@ func (c *PaddedIntermediateCodec) Decode(conn CodecReader) (bool, []byte, error)
 
 	needAck = c.packetLen>>31 == 1
 	n = int(c.packetLen & 0x7fffffff)
-	if n <= 0 || n%4 != 0 {
+	if n <= 0 { // ice9: padding makes any length a frame, not a multiple of four (#96)
 		return false, nil, ErrProtoBadLength
 	}
 	if n > MAX_MTPRORO_FRAME_SIZE {
@@ -106,7 +106,7 @@ func (c *PaddedIntermediateCodec) Decode(conn CodecReader) (bool, []byte, error)
 	if buf, err = in.readN(n); err != nil {
 		return false, nil, ErrUnexpectedEOF
 	}
-	buf = c.Decrypt(buf)
+	buf = withoutPadding(c.Decrypt(buf)) // ice9: the message without the sender's random tail (#96)
 	_, _ = conn.Discard(n)
 	c.state = WAIT_PACKET_LENGTH
 

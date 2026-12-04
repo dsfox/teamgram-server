@@ -65,6 +65,7 @@ func loadConfig() {
 	}
 
 	adoptAddressFromEnvironment()
+	adoptFakeTLSFromEnvironment() // ice9: the fake-TLS secret goes out with the addresses (#96)
 }
 
 // ice9: ICE9_ADDRESS, when set, replaces dc_options with this server's own address

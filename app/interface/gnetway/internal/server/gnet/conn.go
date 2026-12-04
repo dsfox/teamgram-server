@@ -52,6 +52,7 @@ type connContext struct {
 	// Whether the client has ever sent anything on this connection.
 	spoke bool
 	ppv1       bool
+	fakeTLS    *fakeTLSConn // ice9: a connection that opened with a TLS hello (#96)
 }
 
 func newConnContext() *connContext {
