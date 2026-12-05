@@ -700,9 +700,11 @@ func TestAHelloAloneIsNotTraffic(t *testing.T) {
 	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
 	ctx := newConnContext()
 	c := &tlsConn{in: testHello(t, s.fakeTLS.secret.ObfuscationKey())}
-	// What trafficIn does before onTcpData sees the hello.
+	// What trafficIn does before onTcpData sees the hello: marked as spoken,
+	// and moved in the wheel to the idle deadline.
 	ctx.spoke = true
 	ctx.closeDate = s.CachedNow() + kIdleTimeout
+	s.timeoutWheel.Add(c.ConnId(), ctx.closeDate)
 	if handled, action := s.fakeTLSIn(ctx, c); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
@@ -711,5 +713,14 @@ func TestAHelloAloneIsNotTraffic(t *testing.T) {
 	}
 	if left := ctx.closeDate - s.CachedNow(); left > kSilentConnTimeout {
 		t.Fatalf("a hello alone keeps the connection %d s, more than the silent %d", left, kSilentConnTimeout)
+	}
+	// And the wheel, which is what closes it, has it in the silent slot.
+	expired := s.timeoutWheel.ExpireSlot(ctx.closeDate)
+	found := false
+	for _, id := range expired {
+		found = found || id == c.ConnId()
+	}
+	if !found {
+		t.Fatalf("the wheel does not expire the connection at its silent deadline: %v", expired)
 	}
 }
