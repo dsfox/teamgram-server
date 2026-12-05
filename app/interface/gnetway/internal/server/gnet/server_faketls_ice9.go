@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/teamgram/teamgram-server/app/interface/gnetway/internal/server/gnet/codec"
@@ -29,7 +30,15 @@ import (
 // domain, as an MTProxy link writes it) and ICE9_FAKETLS_FALLBACK (host:port
 // of the real site); help.getConfig hands the same secret to the clients.
 
-const fallbackDialTimeout = 5 * time.Second
+const (
+	fallbackDialTimeout = 5 * time.Second
+	// What the fallback may cost. A probe looks at a page, not a download;
+	// a stranger who asks the site for the APK and stops reading would
+	// otherwise have the gateway hold the whole answer in memory, as many
+	// times over as it opens connections.
+	maxSplices      = 64
+	maxSplicedBytes = 1 << 20
+)
 
 // fakeTLSFront is the server's half: the secret, the replay guard and where
 // strangers go.
@@ -39,6 +48,7 @@ type fakeTLSFront struct {
 	fallback string
 	random   io.Reader
 	now      func() time.Time
+	splices  atomic.Int32
 }
 
 func fakeTLSFromEnvironment() *fakeTLSFront {
@@ -187,6 +197,9 @@ func (s *Server) onFakeTLSData(ctx *connContext, c gnet.Conn) (action gnet.Actio
 			return gnet.Close
 		} else if frame == nil {
 			return gnet.None
+		} else if len(frame) < 8 {
+			logx.Errorf("conn(%s) a %d-byte frame under fake TLS", c, len(frame))
+			return gnet.Close
 		}
 		action = s.onMTPRawMessage(ctx, c, int64(binary.LittleEndian.Uint64(frame)), needAck, frame)
 		if action == gnet.Close {
@@ -203,11 +216,19 @@ func (f *fakeTLSFront) toFallback(ctx *connContext, c gnet.Conn, why string) gne
 		logx.Infof("conn(%s) fake-TLS hello refused (%s), closed: no fallback", c, why)
 		return gnet.Close
 	}
+	if f.splices.Add(1) > maxSplices {
+		f.splices.Add(-1)
+		logx.Infof("conn(%s) fake-TLS hello refused (%s), closed: %d strangers already at the site", c, why, maxSplices)
+		return gnet.Close
+	}
 	logx.Infof("conn(%s) fake-TLS hello refused (%s), handed to %s", c, why, f.fallback)
 	splice := newFallbackSplice()
 	ctx.fakeTLS = &fakeTLSConn{splice: splice}
 	action := splice.forward(c)
-	go splice.run(f.fallback, c)
+	go func() {
+		defer f.splices.Add(-1)
+		splice.run(f.fallback, c)
+	}()
 	return action
 }
 
@@ -255,15 +276,22 @@ func (sp *fallbackSplice) run(address string, c gnet.Conn) {
 		_ = upstream.Close()
 	}()
 	buf := make([]byte, 32*1024)
-	for {
-		n, err := upstream.Read(buf)
+	relayed := 0
+	for relayed < maxSplicedBytes {
+		n, err := upstream.Read(buf[:min(len(buf), maxSplicedBytes-relayed)])
 		if n > 0 {
+			relayed += n
 			_ = c.AsyncWrite(append([]byte(nil), buf[:n]...), nil)
 		}
 		if err != nil {
-			break
+			// The site said all it will say. The connection is left to its
+			// peer and the idle reaper: closing it here would drop whatever
+			// gnet has not yet written of the answer.
+			_ = upstream.Close()
+			return
 		}
 	}
+	logx.Infof("conn(%s) fallback answered %d bytes, the most a stranger is relayed; closed", c, relayed)
 	_ = upstream.Close()
 	_ = c.Close()
 }

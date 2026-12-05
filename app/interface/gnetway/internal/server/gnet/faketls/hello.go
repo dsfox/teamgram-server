@@ -40,11 +40,14 @@ var (
 	ErrReplay    = errors.New("faketls: ClientHello was seen before")
 )
 
-// HelloLength says whether buf opens with a TLS handshake record of the kind
-// the clients send, and how many bytes the whole record takes. ok is false
-// for anything else, which goes on to the ordinary transports.
+// HelloLength says whether buf opens with a TLS handshake record, and how
+// many bytes the whole record takes. Any record version counts (a browser
+// may send 03 03): what is not our clients' hello fails Verify and goes to
+// the fallback site, as a real server would answer it, rather than to the
+// MTProto codecs that would drop it after 64 bytes. ok is false for anything
+// else, which goes on to the ordinary transports.
 func HelloLength(buf []byte) (length int, ok bool) {
-	if len(buf) < 3 || buf[0] != recordHandshake || buf[1] != 0x03 || buf[2] != 0x01 {
+	if len(buf) < 3 || buf[0] != recordHandshake || buf[1] != 0x03 || buf[2] > 0x04 {
 		return 0, false
 	}
 	if len(buf) < headerLength {
@@ -71,7 +74,7 @@ func (s *Secret) Verify(record []byte, now time.Time) (*ClientHello, error) {
 	if length != len(record) || length > MaxHelloLength || length < randomAt+randomLength+1 {
 		return nil, ErrMalformed
 	}
-	if record[headerLength] != handshakeClient {
+	if record[2] != 0x01 || record[headerLength] != handshakeClient {
 		return nil, ErrNotHello
 	}
 

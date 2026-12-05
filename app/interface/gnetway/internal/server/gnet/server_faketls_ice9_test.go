@@ -201,3 +201,101 @@ func TestOtherOpeningsAreLeftToTheOrdinaryTransports(t *testing.T) {
 		t.Error("a hello was taken with fake TLS switched off")
 	}
 }
+
+// site is a local stand-in for the real site behind the fallback: it reads
+// what arrives and answers with the given bytes, then closes or stays open.
+func site(t *testing.T, answer []byte, closeAfter bool) (string, <-chan []byte) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	received := make(chan []byte, 1)
+	go func() {
+		peer, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		buf := make([]byte, 4096)
+		n, _ := io.ReadAtLeast(peer, buf, 1)
+		received <- buf[:n]
+		_, _ = peer.Write(answer)
+		if closeAfter {
+			peer.Close()
+		} else {
+			time.Sleep(3 * time.Second)
+			peer.Close()
+		}
+	}()
+	return listener.Addr().String(), received
+}
+
+func waitFor(condition func() bool) bool {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if condition() {
+			return true
+		}
+	}
+	return condition()
+}
+
+func (c *tlsConn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// A stranger who asks the site for something large and stops reading does
+// not get the gateway to hold all of it: past maxSplicedBytes it is closed.
+func TestAStrangerIsRelayedAMegabyteAtMost(t *testing.T) {
+	address, _ := site(t, bytes.Repeat([]byte{'x'}, 3*maxSplicedBytes), false)
+	s := &Server{fakeTLS: testFront(t, address)}
+	c := &tlsConn{in: testHello(t, bytes.Repeat([]byte{0x42}, 16))}
+	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.None {
+		t.Fatalf("handled %v, action %v", handled, action)
+	}
+	if !waitFor(c.isClosed) {
+		t.Fatalf("still open after %d bytes", len(c.asyncBytes()))
+	}
+	if got := len(c.asyncBytes()); got > maxSplicedBytes {
+		t.Fatalf("relayed %d bytes, more than %d", got, maxSplicedBytes)
+	}
+}
+
+// When the site has said all it will say and closes, the connection is left
+// to its peer: closing it at once would drop what gnet has not written yet.
+func TestTheSitesLastWordsAreNotCutOff(t *testing.T) {
+	address, _ := site(t, []byte("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbye"), true)
+	s := &Server{fakeTLS: testFront(t, address)}
+	c := &tlsConn{in: testHello(t, bytes.Repeat([]byte{0x42}, 16))}
+	s.fakeTLSIn(newConnContext(), c)
+	if !waitFor(func() bool { return bytes.Contains(c.asyncBytes(), []byte("bye")) }) {
+		t.Fatal("the site's answer did not come back")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if c.isClosed() {
+		t.Fatal("the gateway closed the connection under the site's last bytes")
+	}
+}
+
+// A hello whose record says 03 03, as a browser's may, is a TLS opening too:
+// not ours, so it goes to the site rather than to the MTProto codecs.
+func TestAHelloOfAnotherRecordVersionGoesToTheSite(t *testing.T) {
+	address, received := site(t, []byte("HTTP/1.1 200 OK\r\n\r\n"), true)
+	s := &Server{fakeTLS: testFront(t, address)}
+	hello := testHello(t, make([]byte, 16))
+	hello[2] = 0x03
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.None {
+		t.Fatalf("handled %v, action %v", handled, action)
+	}
+	select {
+	case got := <-received:
+		if !bytes.Equal(got, hello) {
+			t.Fatalf("the site got %d bytes, not the hello", len(got))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hello never reached the site")
+	}
+}

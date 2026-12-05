@@ -180,6 +180,49 @@ func TestAHelloIsLetInOnce(t *testing.T) {
 	}
 }
 
+// The guard is bounded: past its limit a new hello is refused like a replay,
+// and it forgets what the window no longer covers.
+func TestTheReplayGuardHoldsABoundedNumber(t *testing.T) {
+	guard := faketls.NewReplayGuard(20 * time.Minute)
+	now := time.Now()
+	var random [32]byte
+	for i := 0; i < 1<<16; i++ {
+		binary.LittleEndian.PutUint32(random[:], uint32(i))
+		if !guard.Fresh(random, now) {
+			t.Fatalf("hello %d refused below the limit", i)
+		}
+	}
+	binary.LittleEndian.PutUint32(random[:], 1<<20)
+	if guard.Fresh(random, now) {
+		t.Fatal("a hello past the limit was let in")
+	}
+	if !guard.Fresh(random, now.Add(25*time.Minute)) {
+		t.Fatal("the window passed and the guard still refuses")
+	}
+	if guard.Size() != 1 {
+		t.Fatalf("%d randoms held after the window passed, want only the new one", guard.Size())
+	}
+}
+
+// A frame shorter than an auth key id is refused by the codec instead of
+// reaching code that reads eight bytes out of it.
+func TestAFrameShorterThanAnAuthKeyIdIsRefused(t *testing.T) {
+	secret := testSecret(t)
+	for _, size := range []int{1, 4, 7} {
+		stream := faketls.NewStream(secret)
+		if _, err := stream.Feed(faketls.Wrap(obfuscatedOpening(t, secret.ObfuscationKey(), make([]byte, size)))); err != nil {
+			t.Fatal(err)
+		}
+		transport, err := codec.CreateCodec(stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, frame, err := transport.Decode(stream); err == nil {
+			t.Fatalf("a %d-byte frame was taken: %d bytes", size, len(frame))
+		}
+	}
+}
+
 func TestRecordsAreUnwrappedHoweverTheyArrive(t *testing.T) {
 	secret := testSecret(t)
 	payload := make([]byte, 40000)

@@ -9,11 +9,22 @@ import (
 // clock window would accept them again. A censor that records a client's
 // hello and sends it back to see who answers is refused, and lands on the
 // fallback site like any other stranger.
+//
+// Forgetting walks the whole map, so it runs at most once a minute; and the
+// map is bounded: past maxRemembered randoms a new hello is refused like a
+// replay. Its client still has the plain transport, and nobody's flood can
+// make every connection pay for a walk under the one lock.
 type ReplayGuard struct {
-	mu     sync.Mutex
-	seen   map[[randomLength]byte]time.Time
-	window time.Duration
+	mu       sync.Mutex
+	seen     map[[randomLength]byte]time.Time
+	window   time.Duration
+	forgotAt time.Time
 }
+
+const (
+	maxRemembered = 1 << 16
+	forgetEvery   = time.Minute
+)
 
 func NewReplayGuard(window time.Duration) *ReplayGuard {
 	return &ReplayGuard{seen: make(map[[randomLength]byte]time.Time), window: window}
@@ -26,8 +37,12 @@ func (g *ReplayGuard) Fresh(random [randomLength]byte, now time.Time) bool {
 	if at, ok := g.seen[random]; ok && now.Sub(at) <= g.window {
 		return false
 	}
-	if len(g.seen) >= 4096 {
+	if now.Sub(g.forgotAt) >= forgetEvery {
 		g.forget(now)
+		g.forgotAt = now
+	}
+	if len(g.seen) >= maxRemembered {
+		return false
 	}
 	g.seen[random] = now
 	return true

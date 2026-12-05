@@ -96,7 +96,7 @@ func (c *PaddedIntermediateCodec) Decode(conn CodecReader) (bool, []byte, error)
 
 	needAck = c.packetLen>>31 == 1
 	n = int(c.packetLen & 0x7fffffff)
-	if n <= 0 { // ice9: padding makes any length a frame, not a multiple of four (#96)
+	if n < 8 { // ice9: any length is a padded frame, but none shorter than an auth key id (#96)
 		return false, nil, ErrProtoBadLength
 	}
 	if n > MAX_MTPRORO_FRAME_SIZE {
