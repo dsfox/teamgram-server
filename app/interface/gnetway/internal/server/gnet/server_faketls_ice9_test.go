@@ -544,3 +544,55 @@ func TestAFailedRewriteStillAppends(t *testing.T) {
 		t.Fatalf("with the rewrite failing: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
+
+// A torn record at the end, and a rewrite that cannot be made: what is
+// appended after is cut to line up with the whole records, not shifted.
+func TestAppendsAfterATornTailLineUp(t *testing.T) {
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "seen")
+	if err := os.WriteFile(seen, []byte{1, 2, 3, 4, 5, 6, 7}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after a torn tail and a failed rewrite: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// A file that cannot be read at start is not replaced by an empty one: once
+// it can be read again, what it held still counts.
+func TestAnUnreadableFileIsNotWrittenOver(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	if err := os.Chmod(seen, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	blind := testFront(t, "")
+	blind.useSeenFile(seen)
+	if err := os.Chmod(seen, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after a start that could not read the file: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}

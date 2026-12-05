@@ -82,6 +82,9 @@ func (g *ReplayGuard) Size() int {
 // (unix seconds, little-endian).
 const savedLength = signedLength + 8
 
+// SeenRecordLength is how long one remembered random is on disk.
+const SeenRecordLength = savedLength
+
 // SeenRecord is one random as SaveTo writes it, for appending to the file
 // the moment it is let in.
 func SeenRecord(random [randomLength]byte, at time.Time) []byte {

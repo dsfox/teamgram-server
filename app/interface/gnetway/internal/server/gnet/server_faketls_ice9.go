@@ -100,10 +100,17 @@ func (f *fakeTLSFront) useSeenFile(path string) {
 	f.seenFile = path
 	held, err := f.guard.LoadFrom(path)
 	if err != nil {
-		logx.Errorf("fake TLS: the seen randoms in %s could not be read, starting from none: %v", path, err)
-	} else {
-		logx.Infof("fake TLS: %d seen random(s) taken back from %s", held, path)
+		// Not rewritten from an empty guard: a read that failed once must
+		// not cost the file. Appended to until a rewrite can be trusted.
+		logx.Errorf("fake TLS: the seen randoms in %s could not be read, starting from none and only appending: %v", path, err)
+		f.seenMu.Lock()
+		defer f.seenMu.Unlock()
+		if err := f.openAppend(); err != nil {
+			logx.Errorf("fake TLS: %s could not be opened for appending: %v", path, err)
+		}
+		return
 	}
+	logx.Infof("fake TLS: %d seen random(s) taken back from %s", held, path)
 	if err := f.saveSeen(); err != nil {
 		logx.Errorf("fake TLS: %s could not be written: %v", path, err)
 	}
@@ -124,12 +131,27 @@ func (f *fakeTLSFront) saveSeen() error {
 	saved := f.guard.SaveTo(f.seenFile)
 	// Appended to whatever file is there, whether or not the rewrite went:
 	// a rewrite that cannot be made must not stop the appending too.
+	return errors.Join(saved, f.openAppend())
+}
+
+// openAppend opens the file for appending, first cutting a record torn at
+// its end, so what is appended lines up with the records before it. The
+// caller holds seenMu.
+func (f *fakeTLSFront) openAppend() error {
 	appendTo, err := os.OpenFile(f.seenFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
-		return errors.Join(saved, err)
+		return err
+	}
+	if info, err := appendTo.Stat(); err == nil {
+		if torn := info.Size() % faketls.SeenRecordLength; torn != 0 {
+			if err := appendTo.Truncate(info.Size() - torn); err != nil {
+				_ = appendTo.Close()
+				return err
+			}
+		}
 	}
 	f.seenAppend = appendTo
-	return saved
+	return nil
 }
 
 // noteSeen appends a random the guard just let in.
