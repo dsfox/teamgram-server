@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -633,5 +634,33 @@ func TestAShortAppendIsCutBack(t *testing.T) {
 	c := &tlsConn{in: append([]byte(nil), hello...)}
 	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after a short append: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// The seen file is rewritten only once it has grown: a quiet minute, or a
+// few hellos, cost no rewrite of the whole guard.
+func TestTheSeenFileIsRewrittenOnlyOnceItHasGrown(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	front := testFront(t, "")
+	front.useSeenFile(seen)
+	inode := func() uint64 {
+		info, err := os.Stat(seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Sys().(*syscall.Stat_t).Ino
+	}
+	first := inode()
+	front.noteSeen([32]byte{1}, time.Now())
+	if err := front.compactSeen(); err != nil || inode() != first {
+		t.Fatalf("a file one record longer was rewritten (%v)", err)
+	}
+	for i := 0; i < compactAfter; i++ {
+		var random [32]byte
+		binary.LittleEndian.PutUint32(random[:], uint32(i+2))
+		front.noteSeen(random, time.Now())
+	}
+	if err := front.compactSeen(); err != nil || inode() == first {
+		t.Fatalf("a file %d records longer was not rewritten (%v)", compactAfter, err)
 	}
 }

@@ -41,6 +41,8 @@ const (
 	maxSplicedBytes = 1 << 20
 	// How long the end of the site's answer may take to leave.
 	fallbackDrainTimeout = 30 * time.Second
+	// How many appended records make the seen file worth rewriting.
+	compactAfter = 4096
 )
 
 // fakeTLSFront is the server's half: the secret, the replay guard and where
@@ -66,6 +68,10 @@ type fakeTLSFront struct {
 	// The file could not be read at start: rewriting it from this guard
 	// would replace what it holds, so it is only appended to.
 	seenUnread bool
+	// Records appended since the last rewrite. Every random is on disk the
+	// moment it is let in, so the rewrite only keeps the file from growing,
+	// and waits until it has grown by compactAfter.
+	appendedSince int
 }
 
 func fakeTLSFromEnvironment() *fakeTLSFront {
@@ -139,6 +145,9 @@ func (f *fakeTLSFront) saveSeen() error {
 		f.seenAppend = nil
 	}
 	saved := f.guard.SaveTo(f.seenFile)
+	if saved == nil {
+		f.appendedSince = 0
+	}
 	// Appended to whatever file is there, whether or not the rewrite went:
 	// a rewrite that cannot be made must not stop the appending too.
 	return errors.Join(saved, f.openAppend())
@@ -171,6 +180,7 @@ func (f *fakeTLSFront) noteSeen(random [32]byte, at time.Time) {
 	if f.seenAppend == nil {
 		return
 	}
+	f.appendedSince++
 	if _, err := f.seenAppend.Write(faketls.SeenRecord(random, at)); err != nil {
 		logx.Errorf("fake TLS: a seen random could not be appended to %s: %v", f.seenFile, err)
 		// Part of it may have been written (a full disk): cut back to whole
@@ -183,10 +193,21 @@ func (f *fakeTLSFront) noteSeen(random [32]byte, at time.Time) {
 	}
 }
 
-// keepSeen rewrites the file every minute, so the appends do not pile up.
+// compactSeen rewrites the file once enough has been appended to it.
+func (f *fakeTLSFront) compactSeen() error {
+	f.seenMu.Lock()
+	grown := f.appendedSince >= compactAfter
+	f.seenMu.Unlock()
+	if !grown {
+		return nil
+	}
+	return f.saveSeen()
+}
+
+// keepSeen looks every minute whether the file wants rewriting.
 func (f *fakeTLSFront) keepSeen() {
 	for range time.Tick(time.Minute) {
-		if err := f.saveSeen(); err != nil {
+		if err := f.compactSeen(); err != nil {
 			logx.Errorf("fake TLS: the seen randoms could not be saved to %s: %v", f.seenFile, err)
 		}
 	}
