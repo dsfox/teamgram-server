@@ -56,7 +56,8 @@ type fakeTLSFront struct {
 	splices  atomic.Int32
 	// Where the replay guard is kept between starts of the process
 	// (ICE9_FAKETLS_SEEN_FILE): every random let in is appended at once, and
-	// the file is rewritten from the guard every minute. Appended, because
+	// the file is rewritten from the guard once 4096 records have been
+	// appended since the last rewrite (looked at every minute). Appended, because
 	// the gateway is not told when it stops: the container's entrypoint does
 	// not pass SIGTERM on, so a deploy is a kill. Without the file a hello
 	// recorded before a restart is new to the guard after it, and the time
