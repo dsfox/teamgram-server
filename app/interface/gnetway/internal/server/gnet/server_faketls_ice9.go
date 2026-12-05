@@ -193,12 +193,13 @@ func (f *fakeTLSFront) noteSeen(random [32]byte, at time.Time) {
 	}
 }
 
-// compactSeen rewrites the file once enough has been appended to it.
+// compactSeen rewrites the file once enough has been appended to it, and
+// tries again to open a file that could not be opened before.
 func (f *fakeTLSFront) compactSeen() error {
 	f.seenMu.Lock()
-	grown := f.appendedSince >= compactAfter
+	due := f.appendedSince >= compactAfter || f.seenAppend == nil
 	f.seenMu.Unlock()
-	if !grown {
+	if !due {
 		return nil
 	}
 	return f.saveSeen()

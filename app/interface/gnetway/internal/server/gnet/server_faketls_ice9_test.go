@@ -664,3 +664,28 @@ func TestTheSeenFileIsRewrittenOnlyOnceItHasGrown(t *testing.T) {
 		t.Fatalf("a file %d records longer was not rewritten (%v)", compactAfter, err)
 	}
 }
+
+// A seen file that could not be opened at start - its directory not there
+// yet - is opened by the next minute's look, not left alone for good.
+func TestASeenFileThatCouldNotBeOpenedIsTriedAgain(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "later")
+	seen := filepath.Join(dir, "seen")
+	front := testFront(t, "")
+	front.useSeenFile(seen)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := front.compactSeen(); err != nil {
+		t.Fatal(err)
+	}
+	hello := testHello(t, front.secret.ObfuscationKey())
+	if handled, action := (&Server{fakeTLS: front}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after the file could be opened: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
