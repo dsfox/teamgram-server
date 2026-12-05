@@ -63,6 +63,9 @@ type fakeTLSFront struct {
 	seenFile   string
 	seenMu     sync.Mutex
 	seenAppend *os.File
+	// The file could not be read at start: rewriting it from this guard
+	// would replace what it holds, so it is only appended to.
+	seenUnread bool
 }
 
 func fakeTLSFromEnvironment() *fakeTLSFront {
@@ -105,6 +108,7 @@ func (f *fakeTLSFront) useSeenFile(path string) {
 		logx.Errorf("fake TLS: the seen randoms in %s could not be read, starting from none and only appending: %v", path, err)
 		f.seenMu.Lock()
 		defer f.seenMu.Unlock()
+		f.seenUnread = true
 		if err := f.openAppend(); err != nil {
 			logx.Errorf("fake TLS: %s could not be opened for appending: %v", path, err)
 		}
@@ -124,6 +128,12 @@ func (f *fakeTLSFront) saveSeen() error {
 	}
 	f.seenMu.Lock()
 	defer f.seenMu.Unlock()
+	if f.seenUnread {
+		if f.seenAppend == nil {
+			return f.openAppend()
+		}
+		return nil
+	}
 	if f.seenAppend != nil {
 		_ = f.seenAppend.Close()
 		f.seenAppend = nil
@@ -163,6 +173,13 @@ func (f *fakeTLSFront) noteSeen(random [32]byte, at time.Time) {
 	}
 	if _, err := f.seenAppend.Write(faketls.SeenRecord(random, at)); err != nil {
 		logx.Errorf("fake TLS: a seen random could not be appended to %s: %v", f.seenFile, err)
+		// Part of it may have been written (a full disk): cut back to whole
+		// records, or every record after would lie shifted.
+		if info, statErr := os.Stat(f.seenFile); statErr == nil {
+			if torn := info.Size() % faketls.SeenRecordLength; torn != 0 {
+				_ = os.Truncate(f.seenFile, info.Size()-torn)
+			}
+		}
 	}
 }
 

@@ -586,6 +586,10 @@ func TestAnUnreadableFileIsNotWrittenOver(t *testing.T) {
 	}
 	blind := testFront(t, "")
 	blind.useSeenFile(seen)
+	// And the minute's rewrite does not write over it either.
+	if err := blind.saveSeen(); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(seen, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -594,5 +598,40 @@ func TestAnUnreadableFileIsNotWrittenOver(t *testing.T) {
 	c := &tlsConn{in: append([]byte(nil), hello...)}
 	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after a start that could not read the file: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// An append that fails half way (a full disk) is cut back, so the records
+// appended after it line up.
+func TestAShortAppendIsCutBack(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	// The torn half of a record, as a write cut short leaves it; then an
+	// append that fails, which has to clean it up before the next.
+	before.seenMu.Lock()
+	_, _ = before.seenAppend.Write([]byte{1, 2, 3, 4, 5})
+	handle := before.seenAppend
+	readOnly, err := os.Open(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before.seenAppend = readOnly
+	before.seenMu.Unlock()
+	before.noteSeen([32]byte{9}, time.Now())
+	before.seenMu.Lock()
+	before.seenAppend = handle
+	before.seenMu.Unlock()
+	readOnly.Close()
+
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after a short append: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
