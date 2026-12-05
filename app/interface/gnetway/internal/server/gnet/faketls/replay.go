@@ -1,6 +1,10 @@
 package faketls
 
 import (
+	"encoding/binary"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -75,4 +79,66 @@ func (g *ReplayGuard) Size() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.seen)
+}
+
+// One remembered random on disk: its 28 signed bytes, then when it was seen
+// (unix seconds, little-endian).
+const savedLength = signedLength + 8
+
+// SaveTo writes what the guard holds to a file, whole or not at all.
+func (g *ReplayGuard) SaveTo(path string) error {
+	g.mu.Lock()
+	data := make([]byte, 0, len(g.order)*savedLength)
+	for _, entry := range g.order {
+		if at, ok := g.seen[entry.random]; ok && at.Equal(entry.at) {
+			data = append(data, entry.random[:]...)
+			data = binary.LittleEndian.AppendUint64(data, uint64(entry.at.Unix()))
+		}
+	}
+	g.mu.Unlock()
+	temporary, err := os.CreateTemp(filepath.Dir(path), ".faketls-seen-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temporary.Name())
+	if _, err = temporary.Write(data); err == nil {
+		err = temporary.Sync()
+	}
+	if closeErr := temporary.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(temporary.Name(), path)
+}
+
+// LoadFrom takes back what SaveTo wrote, less what the window no longer
+// covers, and says how many randoms it holds. A missing file is an empty one.
+func (g *ReplayGuard) LoadFrom(path string, now time.Time) (int, error) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if len(data)%savedLength != 0 {
+		return 0, fmt.Errorf("faketls: %s is not a list of seen randoms (%d bytes)", path, len(data))
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for ; len(data) > 0; data = data[savedLength:] {
+		var random [signedLength]byte
+		copy(random[:], data[:signedLength])
+		at := time.Unix(int64(binary.LittleEndian.Uint64(data[signedLength:savedLength])), 0)
+		if now.Sub(at) > g.window || len(g.order) >= maxRemembered {
+			continue
+		}
+		if _, ok := g.seen[random]; !ok {
+			g.seen[random] = at
+			g.order = append(g.order, seenRandom{random, at})
+		}
+	}
+	return len(g.seen), nil
 }

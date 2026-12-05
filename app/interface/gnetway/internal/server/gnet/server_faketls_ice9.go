@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -42,6 +41,10 @@ const (
 	maxSplicedBytes = 1 << 20
 	// How long the end of the site's answer may take to leave.
 	fallbackDrainTimeout = 30 * time.Second
+	// How long a hello is remembered. Far past the clock window on purpose:
+	// the time a hello carries can be moved without the key, so the window
+	// alone keeps nothing out. The guard's bound holds the memory.
+	seenFor = 24 * time.Hour
 )
 
 // fakeTLSFront is the server's half: the secret, the replay guard and where
@@ -53,14 +56,12 @@ type fakeTLSFront struct {
 	random   io.Reader
 	now      func() time.Time
 	splices  atomic.Int32
-	// The replay guard starts empty with every start of the process, so a
-	// hello recorded before it could be sent again after it; a hello is
-	// therefore not let in with a time before the process began. A phone
-	// whose clock is behind uses the plain address for those ten minutes.
-	// This stops a hello replayed as it was recorded, not one whose time was
-	// moved: that time is outside the HMAC. What remains is a hello recorded
-	// in the ten minutes before a restart, replayed once after it.
-	started time.Time
+	// Where the replay guard is kept between starts of the process
+	// (ICE9_FAKETLS_SEEN_FILE), written every minute: without it a hello
+	// recorded before a restart is new to the guard after it, and the time
+	// inside a hello is no help - it is outside the HMAC and anybody can move
+	// it. Empty: the guard lives in memory only.
+	seenFile string
 }
 
 func fakeTLSFromEnvironment() *fakeTLSFront {
@@ -74,6 +75,10 @@ func fakeTLSFromEnvironment() *fakeTLSFront {
 		return nil
 	}
 	front := newFakeTLSFront(secret, os.Getenv("ICE9_FAKETLS_FALLBACK"))
+	if seen := os.Getenv("ICE9_FAKETLS_SEEN_FILE"); seen != "" {
+		front.useSeenFile(seen)
+		go front.keepSeen()
+	}
 	logx.Infof("fake TLS answers hellos for %s; strangers go to %q", secret.Domain(), front.fallback)
 	return front
 }
@@ -81,11 +86,39 @@ func fakeTLSFromEnvironment() *fakeTLSFront {
 func newFakeTLSFront(secret *faketls.Secret, fallback string) *fakeTLSFront {
 	return &fakeTLSFront{
 		secret:   secret,
-		guard:    faketls.NewReplayGuard(2 * faketls.MaxClockSkew),
+		guard:    faketls.NewReplayGuard(seenFor),
 		fallback: fallback,
 		random:   rand.Reader,
 		now:      time.Now,
-		started:  time.Now().Truncate(time.Second),
+	}
+}
+
+// useSeenFile has the guard kept in a file: what it held at the last save is
+// taken back now.
+func (f *fakeTLSFront) useSeenFile(path string) {
+	f.seenFile = path
+	held, err := f.guard.LoadFrom(path, f.now())
+	if err != nil {
+		logx.Errorf("fake TLS: the seen randoms in %s could not be read, starting from none: %v", path, err)
+		return
+	}
+	logx.Infof("fake TLS: %d seen random(s) taken back from %s", held, path)
+}
+
+func (f *fakeTLSFront) saveSeen() error {
+	if f.seenFile == "" {
+		return nil
+	}
+	return f.guard.SaveTo(f.seenFile)
+}
+
+// keepSeen saves the guard every minute for as long as the process lives;
+// a crash loses at most that minute.
+func (f *fakeTLSFront) keepSeen() {
+	for range time.Tick(time.Minute) {
+		if err := f.saveSeen(); err != nil {
+			logx.Errorf("fake TLS: the seen randoms could not be saved to %s: %v", f.seenFile, err)
+		}
 	}
 }
 
@@ -95,9 +128,6 @@ func (f *fakeTLSFront) accept(record []byte) (*faketls.ClientHello, error) {
 	hello, err := f.secret.Verify(record, now)
 	if err != nil {
 		return nil, err
-	}
-	if hello.Time.Before(f.started) {
-		return nil, fmt.Errorf("%w: sent before this process started", faketls.ErrReplay)
 	}
 	if !f.guard.Fresh(hello.Random, now) {
 		return nil, faketls.ErrReplay

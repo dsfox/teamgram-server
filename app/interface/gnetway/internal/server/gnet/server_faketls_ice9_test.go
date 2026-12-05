@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -304,18 +305,71 @@ func TestTheSiteClosingClosesTheConnectionAfterItsAnswer(t *testing.T) {
 	}
 }
 
-// The replay guard starts empty with each start of the process; a hello sent
-// before the process began is refused, so one recorded earlier cannot come
-// back after a restart.
-func TestAHelloFromBeforeTheStartIsRefused(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "")}
-	s.fakeTLS.started = time.Now().Add(time.Minute)
-	c := &tlsConn{in: testHello(t, s.fakeTLS.secret.ObfuscationKey())}
-	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close {
-		t.Fatalf("handled %v, action %v", handled, action)
+// The guard outlives a restart: what the gateway let in before is still
+// known after, through the file it keeps. Its time is no help here - it is
+// outside the HMAC and anybody can move it.
+func TestAHelloLetInBeforeARestartIsAReplayAfterIt(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	s := &Server{fakeTLS: before}
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
-	if c.out.Len() != 0 {
-		t.Fatal("a hello from before the start was answered as ours")
+	if err := before.saveSeen(); err != nil {
+		t.Fatal(err)
+	}
+
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after the restart: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// A replay long after the clock window, its time moved to now, is still known.
+func TestARecordedHelloIsAReplayLongAfterItsWindow(t *testing.T) {
+	s := &Server{fakeTLS: testFront(t, "")}
+	hello := testHello(t, s.fakeTLS.secret.ObfuscationKey())
+	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	later := time.Now().Add(3 * time.Hour)
+	s.fakeTLS.now = func() time.Time { return later }
+	parsed, err := s.fakeTLS.secret.Verify(hello, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := uint32(parsed.Time.Unix())
+	replayed := append([]byte(nil), hello...)
+	binary.LittleEndian.PutUint32(replayed[39:], binary.LittleEndian.Uint32(replayed[39:])^was^uint32(later.Unix()))
+	c := &tlsConn{in: replayed}
+	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("three hours on: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// The 65th stranger at the site at once is closed instead of spliced, and a
+// splice that ends gives its place back.
+func TestNoMoreThanMaxSplicesStrangersAreAtTheSite(t *testing.T) {
+	s := &Server{fakeTLS: testFront(t, "127.0.0.1:1")}
+	s.fakeTLS.splices.Store(maxSplices)
+	stranger := testHello(t, bytes.Repeat([]byte{0x42}, 16))
+	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), stranger...)}); !handled || action != gnet.Close {
+		t.Fatalf("the %dth stranger: handled %v, action %v", maxSplices+1, handled, action)
+	}
+	if got := s.fakeTLS.splices.Load(); got != maxSplices {
+		t.Fatalf("a refused stranger left the count at %d", got)
+	}
+	s.fakeTLS.splices.Store(0)
+	c := &tlsConn{in: append([]byte(nil), stranger...)}
+	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.None {
+		t.Fatalf("a stranger with room: handled %v, action %v", handled, action)
+	}
+	if !waitFor(func() bool { return s.fakeTLS.splices.Load() == 0 }) {
+		t.Fatalf("a splice that failed to reach the site kept its place: %d", s.fakeTLS.splices.Load())
 	}
 }
 
