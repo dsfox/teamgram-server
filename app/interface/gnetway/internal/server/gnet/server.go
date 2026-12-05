@@ -49,6 +49,7 @@ type Server struct {
 	tickNumber     int64
 	cachedNow      atomic.Int64 // cached unix timestamp, updated every OnTick
 	timeoutWheel   *timeoutWheel
+	fakeTLS        *fakeTLSFront // ice9: answers fake-TLS hellos when ICE9_FAKETLS_SECRET is set (#96)
 }
 
 // CachedNow returns the cached unix timestamp (updated every OnTick interval).
@@ -69,6 +70,7 @@ func New(svcCtx *svc.ServiceContext, c config.Config) *Server {
 	s.timeoutWheel = newTimeoutWheel()
 
 	s.handshake = mustNewHandshake(c.RSAKey)
+	s.fakeTLS = fakeTLSFromEnvironment() // ice9: fake TLS on the MTProto ports (#96)
 
 	cacheSizeMB := c.Gnetway.AuthKeyCacheM
 	if cacheSizeMB <= 0 {
