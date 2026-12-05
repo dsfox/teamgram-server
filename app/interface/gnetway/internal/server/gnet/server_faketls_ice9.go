@@ -57,6 +57,9 @@ type fakeTLSFront struct {
 	// hello recorded before it could be sent again after it; a hello is
 	// therefore not let in with a time before the process began. A phone
 	// whose clock is behind uses the plain address for those ten minutes.
+	// This stops a hello replayed as it was recorded, not one whose time was
+	// moved: that time is outside the HMAC. What remains is a hello recorded
+	// in the ten minutes before a restart, replayed once after it.
 	started time.Time
 }
 
@@ -178,7 +181,11 @@ func (s *Server) onFakeTLSData(ctx *connContext, c gnet.Conn) (action gnet.Actio
 	stream := ctx.fakeTLS.stream
 	raw, _ := c.Peek(-1)
 	used, err := stream.Feed(raw)
-	_, _ = c.Discard(used)
+	if used > 0 {
+		// Never Discard(0): gnet then throws away everything buffered, the
+		// start of a record still waiting for its end among it.
+		_, _ = c.Discard(used)
+	}
 	if err != nil {
 		logx.Errorf("conn(%s) fake-TLS stream: %v", c, err)
 		return gnet.Close

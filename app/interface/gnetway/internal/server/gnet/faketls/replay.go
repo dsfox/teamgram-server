@@ -10,6 +10,11 @@ import (
 // hello and sends it back to see who answers is refused, and lands on the
 // fallback site like any other stranger.
 //
+// A random is remembered by its first 28 bytes, the part the HMAC covers: the
+// last four are the client's time XORed with the HMAC, and anybody who
+// recorded a hello can move that time without the key - the same hello with
+// another time is still the same hello.
+//
 // The randoms are kept in arrival order too, so forgetting what the window no
 // longer covers costs only what it forgets. The number held is bounded; past
 // it the oldest go first. Refusing new hellos instead would let anybody who
@@ -17,24 +22,29 @@ import (
 // everyone by sending enough of them.
 type ReplayGuard struct {
 	mu     sync.Mutex
-	seen   map[[randomLength]byte]time.Time
+	seen   map[[signedLength]byte]time.Time
 	order  []seenRandom
 	window time.Duration
 }
 
 type seenRandom struct {
-	random [randomLength]byte
+	random [signedLength]byte
 	at     time.Time
 }
 
-const maxRemembered = 1 << 16
+const (
+	maxRemembered = 1 << 16
+	signedLength  = 28
+)
 
 func NewReplayGuard(window time.Duration) *ReplayGuard {
-	return &ReplayGuard{seen: make(map[[randomLength]byte]time.Time), window: window}
+	return &ReplayGuard{seen: make(map[[signedLength]byte]time.Time), window: window}
 }
 
 // Fresh records a random and says whether it was new.
-func (g *ReplayGuard) Fresh(random [randomLength]byte, now time.Time) bool {
+func (g *ReplayGuard) Fresh(whole [randomLength]byte, now time.Time) bool {
+	var random [signedLength]byte
+	copy(random[:], whole[:signedLength])
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for len(g.order) > 0 && now.Sub(g.order[0].at) > g.window {

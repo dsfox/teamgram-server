@@ -3,6 +3,8 @@ package gnet
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -35,7 +37,19 @@ func (c *tlsConn) Peek(n int) ([]byte, error) {
 	}
 	return c.in[:n], nil
 }
-func (c *tlsConn) Discard(n int) (int, error) { c.in = c.in[n:]; return n, nil }
+
+// Discard is gnet's: n <= 0 throws away everything buffered
+// (connection_unix.go resetBuffer), which a caller with nothing to discard
+// must not ask for.
+func (c *tlsConn) Discard(n int) (int, error) {
+	if n <= 0 || n > len(c.in) {
+		dropped := len(c.in)
+		c.in = nil
+		return dropped, nil
+	}
+	c.in = c.in[n:]
+	return n, nil
+}
 func (c *tlsConn) Next(n int) ([]byte, error) {
 	if n <= 0 || n > len(c.in) {
 		n = len(c.in)
@@ -323,5 +337,70 @@ func TestAHelloOfAnotherRecordVersionGoesToTheSite(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the hello never reached the site")
+	}
+}
+
+// A record that arrives over two reads is kept whole: the first read may hold
+// only part of a record header, and gnet's Discard(0) would throw it away.
+// Large messages - file uploads - arrive this way.
+func TestARecordSplitAcrossReadsIsKeptWhole(t *testing.T) {
+	s := &Server{fakeTLS: testFront(t, "")}
+	ctx := newConnContext()
+	c := &tlsConn{in: testHello(t, s.fakeTLS.secret.ObfuscationKey())}
+	if handled, action := s.fakeTLSIn(ctx, c); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	header := make([]byte, 64)
+	_, _ = rand.Read(header)
+	binary.BigEndian.PutUint32(header[56:], 0xdddddddd)
+	key := sha256.Sum256(append(append([]byte(nil), header[8:40]...), s.fakeTLS.secret.ObfuscationKey()...))
+	block, _ := aes.NewCipher(key[:])
+	sealed := make([]byte, 64)
+	cipher.NewCTR(block, header[40:56]).XORKeyStream(sealed, header)
+	opening := append(append([]byte(nil), header[:56]...), sealed[56:]...)
+	binary.LittleEndian.PutUint16(opening[60:], 1)
+	wire := append([]byte{0x14, 0x03, 0x03, 0x00, 0x01, 0x01}, faketls.Wrap(opening)...)
+
+	for _, cut := range []int{3, 6 + 3, 6 + 5 + 10} {
+		ctx := newConnContext()
+		ctx.fakeTLS = &fakeTLSConn{stream: faketls.NewStream(s.fakeTLS.secret)}
+		part := &tlsConn{in: append([]byte(nil), wire[:cut]...)}
+		if handled, action := s.fakeTLSIn(ctx, part); !handled || action != gnet.None {
+			t.Fatalf("cut at %d, first read: handled %v, action %v", cut, handled, action)
+		}
+		part.in = append(part.in, wire[cut:]...)
+		if handled, action := s.fakeTLSIn(ctx, part); !handled || action != gnet.None {
+			t.Fatalf("cut at %d, second read: handled %v, action %v", cut, handled, action)
+		}
+		if ctx.codec == nil {
+			t.Fatalf("cut at %d: the obfuscated header inside was never read", cut)
+		}
+	}
+}
+
+// The last four bytes of a hello's random are its time XORed with the HMAC,
+// outside what the HMAC covers: a recorded hello with a bit of its time
+// flipped still verifies. It is the same hello, and is refused as a replay.
+func TestARecordedHelloWithItsTimeChangedIsStillAReplay(t *testing.T) {
+	s := &Server{fakeTLS: testFront(t, "")}
+	hello := testHello(t, s.fakeTLS.secret.ObfuscationKey())
+	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	// Moved a minute later without the key: the time is known, so is the
+	// mask it was XORed with.
+	replayed := append([]byte(nil), hello...)
+	parsed, err := s.fakeTLS.secret.Verify(hello, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := uint32(parsed.Time.Unix())
+	binary.LittleEndian.PutUint32(replayed[39:], binary.LittleEndian.Uint32(replayed[39:])^was^(was+60))
+	if moved, err := s.fakeTLS.secret.Verify(replayed, time.Now()); err != nil || moved.Time.Unix() != int64(was+60) {
+		t.Fatalf("the time could not be moved without the key: %v", err)
+	}
+	c := &tlsConn{in: replayed}
+	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("the replay with its time changed: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
