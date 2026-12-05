@@ -365,12 +365,23 @@ func TestNoMoreThanMaxSplicesStrangersAreAtTheSite(t *testing.T) {
 		t.Fatalf("a refused stranger left the count at %d", got)
 	}
 	s.fakeTLS.splices.Store(0)
+	ctx := newConnContext()
 	c := &tlsConn{in: append([]byte(nil), stranger...)}
-	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.None {
+	if handled, action := s.fakeTLSIn(ctx, c); !handled || action != gnet.None {
 		t.Fatalf("a stranger with room: handled %v, action %v", handled, action)
 	}
-	if !waitFor(func() bool { return s.fakeTLS.splices.Load() == 0 }) {
-		t.Fatalf("a splice that failed to reach the site kept its place: %d", s.fakeTLS.splices.Load())
+	// The site cannot be reached and the connection is closed; until gnet
+	// says it is gone, what it may still hold in its buffer counts.
+	if !waitFor(c.isClosed) {
+		t.Fatal("a splice whose site cannot be reached was not closed")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := s.fakeTLS.splices.Load(); got != 1 {
+		t.Fatalf("the place was given back before the connection closed: %d", got)
+	}
+	ctx.closeFakeTLS()
+	if got := s.fakeTLS.splices.Load(); got != 0 {
+		t.Fatalf("a closed splice kept its place: %d", got)
 	}
 }
 
@@ -460,9 +471,10 @@ func TestARecordedHelloWithItsTimeChangedIsStillAReplay(t *testing.T) {
 	}
 }
 
-// A clean stop - a deploy - keeps the guard: a hello let in just before it
-// is a replay after it, with no minute of the save loop to wait for.
-func TestAHelloLetInBeforeACleanStopIsAReplayAfterIt(t *testing.T) {
+// The gateway is killed, not stopped, on a deploy: the container's entrypoint
+// does not pass SIGTERM on. A hello let in just before is still a replay
+// after it - appended at once, with no save of the guard to wait for.
+func TestAHelloLetInBeforeAKillIsAReplayAfterIt(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen")
 	before := testFront(t, "")
 	before.useSeenFile(seen)
@@ -471,12 +483,11 @@ func TestAHelloLetInBeforeACleanStopIsAReplayAfterIt(t *testing.T) {
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
-	s.OnShutdown(gnet.Engine{})
 
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
 	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
-		t.Fatalf("after the stop: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+		t.Fatalf("after the kill: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }

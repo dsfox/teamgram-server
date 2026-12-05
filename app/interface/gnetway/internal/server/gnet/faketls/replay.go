@@ -83,6 +83,13 @@ func (g *ReplayGuard) Size() int {
 // (unix seconds, little-endian).
 const savedLength = signedLength + 8
 
+// SeenRecord is one random as SaveTo writes it, for appending to the file
+// the moment it is let in.
+func SeenRecord(random [randomLength]byte, at time.Time) []byte {
+	record := append([]byte(nil), random[:signedLength]...)
+	return binary.LittleEndian.AppendUint64(record, uint64(at.Unix()))
+}
+
 // SaveTo writes what the guard holds to a file, whole or not at all.
 func (g *ReplayGuard) SaveTo(path string) error {
 	g.mu.Lock()
@@ -111,8 +118,9 @@ func (g *ReplayGuard) SaveTo(path string) error {
 	return os.Rename(temporary.Name(), path)
 }
 
-// LoadFrom takes back what SaveTo wrote and says how many randoms it holds.
-// A missing file is an empty one.
+// LoadFrom takes back what SaveTo wrote, and what was appended after it, and
+// says how many randoms it holds; of more than it may hold, the newest. A
+// missing file is an empty one.
 func (g *ReplayGuard) LoadFrom(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -124,14 +132,17 @@ func (g *ReplayGuard) LoadFrom(path string) (int, error) {
 	if len(data)%savedLength != 0 {
 		return 0, fmt.Errorf("faketls: %s is not a list of seen randoms (%d bytes)", path, len(data))
 	}
+	if extra := len(data)/savedLength - maxRemembered; extra > 0 {
+		data = data[extra*savedLength:]
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for ; len(data) > 0; data = data[savedLength:] {
 		var random [signedLength]byte
 		copy(random[:], data[:signedLength])
 		at := time.Unix(int64(binary.LittleEndian.Uint64(data[signedLength:savedLength])), 0)
-		if len(g.order) >= maxRemembered {
-			break
+		for len(g.order) >= maxRemembered {
+			g.drop()
 		}
 		if _, ok := g.seen[random]; !ok {
 			g.seen[random] = at

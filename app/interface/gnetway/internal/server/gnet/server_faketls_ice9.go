@@ -53,11 +53,16 @@ type fakeTLSFront struct {
 	now      func() time.Time
 	splices  atomic.Int32
 	// Where the replay guard is kept between starts of the process
-	// (ICE9_FAKETLS_SEEN_FILE), written every minute: without it a hello
+	// (ICE9_FAKETLS_SEEN_FILE): every random let in is appended at once, and
+	// the file is rewritten from the guard every minute. Appended, because
+	// the gateway is not told when it stops: the container's entrypoint does
+	// not pass SIGTERM on, so a deploy is a kill. Without the file a hello
 	// recorded before a restart is new to the guard after it, and the time
 	// inside a hello is no help - it is outside the HMAC and anybody can move
 	// it. Empty: the guard lives in memory only.
-	seenFile string
+	seenFile   string
+	seenMu     sync.Mutex
+	seenAppend *os.File
 }
 
 func fakeTLSFromEnvironment() *fakeTLSFront {
@@ -89,38 +94,57 @@ func newFakeTLSFront(secret *faketls.Secret, fallback string) *fakeTLSFront {
 	}
 }
 
-// useSeenFile has the guard kept in a file: what it held at the last save is
-// taken back now.
+// useSeenFile has the guard kept in a file: what it holds is taken back now,
+// and what is let in from here on is appended to it.
 func (f *fakeTLSFront) useSeenFile(path string) {
 	f.seenFile = path
 	held, err := f.guard.LoadFrom(path)
 	if err != nil {
 		logx.Errorf("fake TLS: the seen randoms in %s could not be read, starting from none: %v", path, err)
-		return
+	} else {
+		logx.Infof("fake TLS: %d seen random(s) taken back from %s", held, path)
 	}
-	logx.Infof("fake TLS: %d seen random(s) taken back from %s", held, path)
+	if err := f.saveSeen(); err != nil {
+		logx.Errorf("fake TLS: %s could not be written: %v", path, err)
+	}
 }
 
+// saveSeen rewrites the file from the guard - the newest it holds, no
+// duplicates - and appends to the new file from then on.
 func (f *fakeTLSFront) saveSeen() error {
 	if f.seenFile == "" {
 		return nil
 	}
-	return f.guard.SaveTo(f.seenFile)
+	f.seenMu.Lock()
+	defer f.seenMu.Unlock()
+	if f.seenAppend != nil {
+		_ = f.seenAppend.Close()
+		f.seenAppend = nil
+	}
+	if err := f.guard.SaveTo(f.seenFile); err != nil {
+		return err
+	}
+	appendTo, err := os.OpenFile(f.seenFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	f.seenAppend = appendTo
+	return nil
 }
 
-// saveFakeTLSSeen keeps the guard on a clean stop, so a deploy loses none of
-// it; keepSeen covers a crash to within a minute.
-func (s *Server) saveFakeTLSSeen() {
-	if s.fakeTLS == nil {
+// noteSeen appends a random the guard just let in.
+func (f *fakeTLSFront) noteSeen(random [32]byte, at time.Time) {
+	f.seenMu.Lock()
+	defer f.seenMu.Unlock()
+	if f.seenAppend == nil {
 		return
 	}
-	if err := s.fakeTLS.saveSeen(); err != nil {
-		logx.Errorf("fake TLS: the seen randoms could not be saved on shutdown: %v", err)
+	if _, err := f.seenAppend.Write(faketls.SeenRecord(random, at)); err != nil {
+		logx.Errorf("fake TLS: a seen random could not be appended to %s: %v", f.seenFile, err)
 	}
 }
 
-// keepSeen saves the guard every minute for as long as the process lives;
-// a crash loses at most that minute.
+// keepSeen rewrites the file every minute, so the appends do not pile up.
 func (f *fakeTLSFront) keepSeen() {
 	for range time.Tick(time.Minute) {
 		if err := f.saveSeen(); err != nil {
@@ -139,6 +163,7 @@ func (f *fakeTLSFront) accept(record []byte) (*faketls.ClientHello, error) {
 	if !f.guard.Fresh(hello.Random, now) {
 		return nil, faketls.ErrReplay
 	}
+	f.noteSeen(hello.Random, now)
 	return hello, nil
 }
 
@@ -279,13 +304,12 @@ func (f *fakeTLSFront) toFallback(ctx *connContext, c gnet.Conn, why string) gne
 		return gnet.Close
 	}
 	logx.Infof("conn(%s) fake-TLS hello refused (%s), handed to %s", c, why, f.fallback)
-	splice := newFallbackSplice()
+	// The place is given back when the connection closes, not when the site
+	// is done: the site's last answer may still wait in the outbound buffer.
+	splice := newFallbackSplice(func() { f.splices.Add(-1) })
 	ctx.fakeTLS = &fakeTLSConn{splice: splice}
 	action := splice.forward(c)
-	go func() {
-		defer f.splices.Add(-1)
-		splice.run(f.fallback, c)
-	}()
+	go splice.run(f.fallback, c)
 	return action
 }
 
@@ -295,10 +319,11 @@ func (f *fakeTLSFront) toFallback(ctx *connContext, c gnet.Conn, why string) gne
 type fallbackSplice struct {
 	pending chan []byte
 	once    sync.Once
+	release func()
 }
 
-func newFallbackSplice() *fallbackSplice {
-	return &fallbackSplice{pending: make(chan []byte, 64)}
+func newFallbackSplice(release func()) *fallbackSplice {
+	return &fallbackSplice{pending: make(chan []byte, 64), release: release}
 }
 
 // forward queues what the connection sent. A peer that sends faster than the
@@ -369,7 +394,13 @@ func closeWhenWritten(c gnet.Conn, deadline time.Time) {
 	}))
 }
 
-// close ends the queue; called once the connection itself is gone.
+// close ends the queue and gives the splice's place back; called once the
+// connection itself is gone.
 func (sp *fallbackSplice) close() {
-	sp.once.Do(func() { close(sp.pending) })
+	sp.once.Do(func() {
+		close(sp.pending)
+		if sp.release != nil {
+			sp.release()
+		}
+	})
 }

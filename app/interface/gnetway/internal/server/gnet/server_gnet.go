@@ -96,7 +96,6 @@ func (s *Server) OnBoot(eng gnet.Engine) (action gnet.Action) {
 func (s *Server) OnShutdown(eng gnet.Engine) {
 	_ = eng
 	logx.Infof("gnetway server shutdown")
-	s.saveFakeTLSSeen() // ice9: the fake-TLS replay guard is kept across the restart (#96)
 }
 
 // OnOpen fires when a new connection has been opened.
