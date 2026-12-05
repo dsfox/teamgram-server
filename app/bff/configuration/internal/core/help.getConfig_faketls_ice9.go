@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/hex"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/teamgram/proto/mtproto"
@@ -17,6 +18,11 @@ import (
 // stays: a client that cannot get through in TLS - a clock too far off, a
 // path that breaks it - falls back to it, and taking the secret out of the
 // environment takes every client back on the next config poll.
+//
+// The twin is on another port of the same gateway (ICE9_FAKETLS_PORT, 5222
+// unless said): Android keeps one address per ip:port and drops the rest
+// (ConnectionsManager addAddressAndPort), so a twin on the plain address's
+// own port would leave it nothing to fall back on.
 //
 // The order is for the two clients' different habits: Android dials its list
 // from the start, iOS picks among equally untried addresses from the end
@@ -33,13 +39,23 @@ func adoptFakeTLSFromEnvironment() {
 		return
 	}
 
+	port, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ICE9_FAKETLS_PORT")))
+	if err != nil || port <= 0 || port > 65535 {
+		port = 5222
+	}
+
 	var plain, twins []*mtproto.DcOption
 	for _, option := range config.GetDcOptions() {
 		if option.GetId() != config.GetThisDc() || len(option.GetSecret()) > 0 || option.GetCdn() || option.GetMediaOnly() {
 			continue
 		}
+		if option.GetPort() == int32(port) {
+			logx.Errorf("ICE9_FAKETLS_PORT %d is the plain address's own port: Android would keep only one of them; no twin", port)
+			continue
+		}
 		twin := proto.Clone(option).(*mtproto.DcOption)
 		twin.Secret = secret
+		twin.Port = int32(port)
 		plain = append(plain, option)
 		twins = append(twins, twin)
 	}
@@ -55,7 +71,7 @@ func adoptFakeTLSFromEnvironment() {
 	}
 	options := append(append(append(append([]*mtproto.DcOption{}, twins...), plain...), others...), twins...)
 	config.SetDcOptions(options)
-	logx.Infof("help.getConfig hands out %d address(es) in fake TLS as well, for %s", len(twins), secret[17:])
+	logx.Infof("help.getConfig hands out %d address(es) in fake TLS as well, on port %d, for %s", len(twins), port, secret[17:])
 }
 
 func containsOption(options []*mtproto.DcOption, wanted *mtproto.DcOption) bool {

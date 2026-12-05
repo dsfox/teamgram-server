@@ -2,6 +2,7 @@ package gnet
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -58,6 +59,14 @@ func (c *tlsConn) Close() error {
 	c.closed = true
 	return nil
 }
+func (c *tlsConn) OutboundBuffered() int     { return 0 }
+func (c *tlsConn) EventLoop() gnet.EventLoop { return runAtOnce{} }
+
+// runAtOnce is an event loop that runs what it is given there and then.
+type runAtOnce struct{ gnet.EventLoop }
+
+func (runAtOnce) Execute(ctx context.Context, task gnet.Runnable) error { return task.Run(ctx) }
+
 func (c *tlsConn) asyncBytes() []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -191,7 +200,10 @@ func TestAHelloNotOursGoesToTheRealSite(t *testing.T) {
 
 func TestOtherOpeningsAreLeftToTheOrdinaryTransports(t *testing.T) {
 	s := &Server{fakeTLS: testFront(t, "")}
-	for _, opening := range [][]byte{{0xef, 1, 2, 3}, []byte("GET /key HTTP/1.1\r\n"), make([]byte, 64)} {
+	// A plain obfuscated header that happens to begin like a TLS record but
+	// whose handshake length does not agree with it.
+	lookalike := append([]byte{0x16, 0x03, 0x01, 0x30, 0x00, 0x01, 0x00, 0x00, 0x07}, make([]byte, 55)...)
+	for _, opening := range [][]byte{{0xef, 1, 2, 3}, []byte("GET /key HTTP/1.1\r\n"), make([]byte, 64), lookalike} {
 		if handled, _ := s.fakeTLSIn(newConnContext(), &tlsConn{in: opening}); handled {
 			t.Errorf("% x was taken for a TLS opening", opening[:4])
 		}
@@ -263,19 +275,33 @@ func TestAStrangerIsRelayedAMegabyteAtMost(t *testing.T) {
 	}
 }
 
-// When the site has said all it will say and closes, the connection is left
-// to its peer: closing it at once would drop what gnet has not written yet.
-func TestTheSitesLastWordsAreNotCutOff(t *testing.T) {
+// When the site has said all it will say and closes, so does the connection,
+// as a real site's would - after its answer has gone out, not under it.
+func TestTheSiteClosingClosesTheConnectionAfterItsAnswer(t *testing.T) {
 	address, _ := site(t, []byte("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbye"), true)
 	s := &Server{fakeTLS: testFront(t, address)}
 	c := &tlsConn{in: testHello(t, bytes.Repeat([]byte{0x42}, 16))}
 	s.fakeTLSIn(newConnContext(), c)
-	if !waitFor(func() bool { return bytes.Contains(c.asyncBytes(), []byte("bye")) }) {
-		t.Fatal("the site's answer did not come back")
+	if !waitFor(c.isClosed) {
+		t.Fatal("the site closed and the connection stayed open")
 	}
-	time.Sleep(200 * time.Millisecond)
-	if c.isClosed() {
-		t.Fatal("the gateway closed the connection under the site's last bytes")
+	if !bytes.Contains(c.asyncBytes(), []byte("bye")) {
+		t.Fatalf("closed before the site's answer was out: %q", c.asyncBytes())
+	}
+}
+
+// The replay guard starts empty with each start of the process; a hello sent
+// before the process began is refused, so one recorded earlier cannot come
+// back after a restart.
+func TestAHelloFromBeforeTheStartIsRefused(t *testing.T) {
+	s := &Server{fakeTLS: testFront(t, "")}
+	s.fakeTLS.started = time.Now().Add(time.Minute)
+	c := &tlsConn{in: testHello(t, s.fakeTLS.secret.ObfuscationKey())}
+	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close {
+		t.Fatalf("handled %v, action %v", handled, action)
+	}
+	if c.out.Len() != 0 {
+		t.Fatal("a hello from before the start was answered as ours")
 	}
 }
 

@@ -1,9 +1,11 @@
 package gnet
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -38,6 +40,8 @@ const (
 	// times over as it opens connections.
 	maxSplices      = 64
 	maxSplicedBytes = 1 << 20
+	// How long the end of the site's answer may take to leave.
+	fallbackDrainTimeout = 30 * time.Second
 )
 
 // fakeTLSFront is the server's half: the secret, the replay guard and where
@@ -49,6 +53,11 @@ type fakeTLSFront struct {
 	random   io.Reader
 	now      func() time.Time
 	splices  atomic.Int32
+	// The replay guard starts empty with every start of the process, so a
+	// hello recorded before it could be sent again after it; a hello is
+	// therefore not let in with a time before the process began. A phone
+	// whose clock is behind uses the plain address for those ten minutes.
+	started time.Time
 }
 
 func fakeTLSFromEnvironment() *fakeTLSFront {
@@ -73,6 +82,7 @@ func newFakeTLSFront(secret *faketls.Secret, fallback string) *fakeTLSFront {
 		fallback: fallback,
 		random:   rand.Reader,
 		now:      time.Now,
+		started:  time.Now().Truncate(time.Second),
 	}
 }
 
@@ -82,6 +92,9 @@ func (f *fakeTLSFront) accept(record []byte) (*faketls.ClientHello, error) {
 	hello, err := f.secret.Verify(record, now)
 	if err != nil {
 		return nil, err
+	}
+	if hello.Time.Before(f.started) {
+		return nil, fmt.Errorf("%w: sent before this process started", faketls.ErrReplay)
 	}
 	if !f.guard.Fresh(hello.Random, now) {
 		return nil, faketls.ErrReplay
@@ -284,16 +297,32 @@ func (sp *fallbackSplice) run(address string, c gnet.Conn) {
 			_ = c.AsyncWrite(append([]byte(nil), buf[:n]...), nil)
 		}
 		if err != nil {
-			// The site said all it will say. The connection is left to its
-			// peer and the idle reaper: closing it here would drop whatever
-			// gnet has not yet written of the answer.
+			// The site said all it will say, and a real site closes now.
+			// Closed here at once, gnet would drop what it has not yet
+			// written of the answer; so it is closed once that is out.
 			_ = upstream.Close()
+			closeWhenWritten(c, time.Now().Add(fallbackDrainTimeout))
 			return
 		}
 	}
 	logx.Infof("conn(%s) fallback answered %d bytes, the most a stranger is relayed; closed", c, relayed)
 	_ = upstream.Close()
 	_ = c.Close()
+}
+
+// closeWhenWritten closes a connection on its event loop once nothing waits
+// in its outbound buffer, or at the deadline.
+func closeWhenWritten(c gnet.Conn, deadline time.Time) {
+	_ = c.EventLoop().Execute(context.Background(), gnet.RunnableFunc(func(context.Context) error {
+		if c.OutboundBuffered() == 0 || time.Now().After(deadline) {
+			return c.Close()
+		}
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			closeWhenWritten(c, deadline)
+		}()
+		return nil
+	}))
 }
 
 // close ends the queue; called once the connection itself is gone.

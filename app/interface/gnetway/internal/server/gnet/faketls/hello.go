@@ -50,10 +50,19 @@ func HelloLength(buf []byte) (length int, ok bool) {
 	if len(buf) < 3 || buf[0] != recordHandshake || buf[1] != 0x03 || buf[2] > 0x04 {
 		return 0, false
 	}
-	if len(buf) < headerLength {
-		return headerLength, true
+	if len(buf) < headerLength+4 {
+		return headerLength + 4, true
 	}
-	return headerLength + int(binary.BigEndian.Uint16(buf[3:5])), true
+	// A ClientHello whose handshake length is its record's less the four
+	// bytes of handshake header: a plain obfuscated stream whose random
+	// header happens to begin 16 03 0x does not pass this, and goes on to
+	// the ordinary transports instead of waiting for a hello that never ends.
+	length = int(binary.BigEndian.Uint16(buf[3:5]))
+	inner := int(buf[6])<<16 | int(buf[7])<<8 | int(buf[8])
+	if buf[headerLength] != handshakeClient || inner != length-4 {
+		return 0, false
+	}
+	return headerLength + length, true
 }
 
 // ClientHello is what the answer needs from an authenticated hello.

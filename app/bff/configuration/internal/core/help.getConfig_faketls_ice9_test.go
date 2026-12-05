@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/hex"
+	"strconv"
 	"testing"
 
 	"github.com/teamgram/proto/mtproto"
@@ -19,6 +20,7 @@ func plainOption() *mtproto.DcOption {
 // With the secret set, each plain address of this datacenter gets a fake-TLS
 // twin, first (Android dials from the start) and last (iOS picks the last of
 // equally untried ones), and the plain one stays in between to fall back on.
+// The twin is on its own port: Android keeps one address per ip:port.
 func TestTheFakeTLSSecretGoesOutBesideThePlainAddress(t *testing.T) {
 	config = mtproto.TLConfig{Data2: &mtproto.Config{ThisDc: 1, DcOptions: []*mtproto.DcOption{plainOption()}}}
 	t.Setenv("ICE9_FAKETLS_SECRET", fakeTLSSecretHex)
@@ -35,7 +37,11 @@ func TestTheFakeTLSSecretGoesOutBesideThePlainAddress(t *testing.T) {
 		if !bytes.Equal(got.GetSecret(), wantSecret) {
 			t.Errorf("address %d carries secret %x, want %x", i, got.GetSecret(), wantSecret)
 		}
-		if got.GetIpAddress() != "5.23.53.210" || got.GetPort() != 10443 || got.GetId() != 1 {
+		wantPort := int32(10443)
+		if wantSecret != nil {
+			wantPort = 5222
+		}
+		if got.GetIpAddress() != "5.23.53.210" || got.GetPort() != wantPort || got.GetId() != 1 {
 			t.Errorf("address %d is dc%d %s:%d", i, got.GetId(), got.GetIpAddress(), got.GetPort())
 		}
 	}
@@ -63,5 +69,28 @@ func TestNoFakeTLSWithoutAUsableSecret(t *testing.T) {
 		if len(options) != 1 || len(options[0].GetSecret()) != 0 {
 			t.Errorf("ICE9_FAKETLS_SECRET=%q changed dc_options to %d entries", text, len(options))
 		}
+	}
+}
+
+// Android keeps the first address of each ip:port and drops the rest: the
+// plain address must not share its port with the twin, or Android has no way
+// back. Told to put the twin on the plain port, the server hands out none.
+func TestTheTwinNeverSharesThePlainAddressesPort(t *testing.T) {
+	config = mtproto.TLConfig{Data2: &mtproto.Config{ThisDc: 1, DcOptions: []*mtproto.DcOption{plainOption()}}}
+	t.Setenv("ICE9_FAKETLS_SECRET", fakeTLSSecretHex)
+	t.Setenv("ICE9_FAKETLS_PORT", "10443")
+
+	adoptFakeTLSFromEnvironment()
+
+	seen := map[string]bool{}
+	for _, option := range config.GetDcOptions() {
+		key := option.GetIpAddress() + ":" + strconv.Itoa(int(option.GetPort()))
+		if seen[key] && len(option.GetSecret()) == 0 {
+			t.Fatalf("the plain address %s comes after another of the same ip:port", key)
+		}
+		seen[key] = true
+	}
+	if len(config.GetDcOptions()) != 1 {
+		t.Fatalf("%d addresses, want the plain one alone", len(config.GetDcOptions()))
 	}
 }

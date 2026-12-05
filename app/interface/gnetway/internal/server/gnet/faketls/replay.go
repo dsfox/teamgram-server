@@ -10,21 +10,24 @@ import (
 // hello and sends it back to see who answers is refused, and lands on the
 // fallback site like any other stranger.
 //
-// Forgetting walks the whole map, so it runs at most once a minute; and the
-// map is bounded: past maxRemembered randoms a new hello is refused like a
-// replay. Its client still has the plain transport, and nobody's flood can
-// make every connection pay for a walk under the one lock.
+// The randoms are kept in arrival order too, so forgetting what the window no
+// longer covers costs only what it forgets. The number held is bounded; past
+// it the oldest go first. Refusing new hellos instead would let anybody who
+// holds the secret - and every client does - switch fake TLS off for
+// everyone by sending enough of them.
 type ReplayGuard struct {
-	mu       sync.Mutex
-	seen     map[[randomLength]byte]time.Time
-	window   time.Duration
-	forgotAt time.Time
+	mu     sync.Mutex
+	seen   map[[randomLength]byte]time.Time
+	order  []seenRandom
+	window time.Duration
 }
 
-const (
-	maxRemembered = 1 << 16
-	forgetEvery   = time.Minute
-)
+type seenRandom struct {
+	random [randomLength]byte
+	at     time.Time
+}
+
+const maxRemembered = 1 << 16
 
 func NewReplayGuard(window time.Duration) *ReplayGuard {
 	return &ReplayGuard{seen: make(map[[randomLength]byte]time.Time), window: window}
@@ -34,26 +37,26 @@ func NewReplayGuard(window time.Duration) *ReplayGuard {
 func (g *ReplayGuard) Fresh(random [randomLength]byte, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if at, ok := g.seen[random]; ok && now.Sub(at) <= g.window {
+	for len(g.order) > 0 && now.Sub(g.order[0].at) > g.window {
+		g.drop()
+	}
+	if _, ok := g.seen[random]; ok {
 		return false
 	}
-	if now.Sub(g.forgotAt) >= forgetEvery {
-		g.forget(now)
-		g.forgotAt = now
-	}
-	if len(g.seen) >= maxRemembered {
-		return false
+	for len(g.order) >= maxRemembered {
+		g.drop()
 	}
 	g.seen[random] = now
+	g.order = append(g.order, seenRandom{random, now})
 	return true
 }
 
-// forget drops what the window no longer covers.
-func (g *ReplayGuard) forget(now time.Time) {
-	for random, at := range g.seen {
-		if now.Sub(at) > g.window {
-			delete(g.seen, random)
-		}
+// drop forgets the oldest random, unless a newer sighting replaced it.
+func (g *ReplayGuard) drop() {
+	oldest := g.order[0]
+	g.order = g.order[1:]
+	if at, ok := g.seen[oldest.random]; ok && at.Equal(oldest.at) {
+		delete(g.seen, oldest.random)
 	}
 }
 

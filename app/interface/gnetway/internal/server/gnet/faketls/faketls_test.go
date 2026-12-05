@@ -180,35 +180,40 @@ func TestAHelloIsLetInOnce(t *testing.T) {
 	}
 }
 
-// The guard is bounded: past its limit a new hello is refused like a replay,
-// and it forgets what the window no longer covers.
+// The guard is bounded, and past its limit the oldest goes: a flood of fresh
+// hellos from one holder of the secret does not lock everybody else out.
+// What the window no longer covers is forgotten.
 func TestTheReplayGuardHoldsABoundedNumber(t *testing.T) {
 	guard := faketls.NewReplayGuard(20 * time.Minute)
 	now := time.Now()
-	var random [32]byte
+	random := func(i int) (r [32]byte) {
+		binary.LittleEndian.PutUint32(r[:], uint32(i))
+		return
+	}
 	for i := 0; i < 1<<16; i++ {
-		binary.LittleEndian.PutUint32(random[:], uint32(i))
-		if !guard.Fresh(random, now) {
+		if !guard.Fresh(random(i), now) {
 			t.Fatalf("hello %d refused below the limit", i)
 		}
 	}
-	binary.LittleEndian.PutUint32(random[:], 1<<20)
-	if guard.Fresh(random, now) {
-		t.Fatal("a hello past the limit was let in")
+	if !guard.Fresh(random(1<<20), now) {
+		t.Fatal("a new hello was refused once the guard was full")
 	}
-	if !guard.Fresh(random, now.Add(25*time.Minute)) {
-		t.Fatal("the window passed and the guard still refuses")
+	if guard.Fresh(random(1<<16-1), now) {
+		t.Fatal("a recent hello was let in twice")
 	}
-	if guard.Size() != 1 {
-		t.Fatalf("%d randoms held after the window passed, want only the new one", guard.Size())
+	if guard.Size() != 1<<16 {
+		t.Fatalf("%d randoms held, want the limit", guard.Size())
+	}
+	if !guard.Fresh(random(1<<21), now.Add(25*time.Minute)) || guard.Size() != 1 {
+		t.Fatalf("the window passed and %d randoms are still held", guard.Size())
 	}
 }
 
-// A frame shorter than an auth key id is refused by the codec instead of
-// reaching code that reads eight bytes out of it.
-func TestAFrameShorterThanAnAuthKeyIdIsRefused(t *testing.T) {
+// A frame shorter than the shortest message (24 bytes) is refused by the
+// codec instead of reaching code that slices 24 bytes out of it.
+func TestAFrameShorterThanAnyMessageIsRefused(t *testing.T) {
 	secret := testSecret(t)
-	for _, size := range []int{1, 4, 7} {
+	for _, size := range []int{1, 4, 7, 12, 23} {
 		stream := faketls.NewStream(secret)
 		if _, err := stream.Feed(faketls.Wrap(obfuscatedOpening(t, secret.ObfuscationKey(), make([]byte, size)))); err != nil {
 			t.Fatal(err)
