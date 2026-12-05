@@ -112,6 +112,17 @@ func (f *fakeTLSFront) saveSeen() error {
 	return f.guard.SaveTo(f.seenFile)
 }
 
+// saveFakeTLSSeen keeps the guard on a clean stop, so a deploy loses none of
+// it; keepSeen covers a crash to within a minute.
+func (s *Server) saveFakeTLSSeen() {
+	if s.fakeTLS == nil {
+		return
+	}
+	if err := s.fakeTLS.saveSeen(); err != nil {
+		logx.Errorf("fake TLS: the seen randoms could not be saved on shutdown: %v", err)
+	}
+}
+
 // keepSeen saves the guard every minute for as long as the process lives;
 // a crash loses at most that minute.
 func (f *fakeTLSFront) keepSeen() {

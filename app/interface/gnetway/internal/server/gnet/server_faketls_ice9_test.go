@@ -458,3 +458,24 @@ func TestARecordedHelloWithItsTimeChangedIsStillAReplay(t *testing.T) {
 		t.Fatalf("the replay with its time changed: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
+
+// A clean stop - a deploy - keeps the guard: a hello let in just before it
+// is a replay after it, with no minute of the save loop to wait for.
+func TestAHelloLetInBeforeACleanStopIsAReplayAfterIt(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	s := &Server{fakeTLS: before}
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	s.OnShutdown(gnet.Engine{})
+
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after the stop: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
