@@ -408,12 +408,12 @@ func TestARecordSplitAcrossReadsIsKeptWhole(t *testing.T) {
 	header := make([]byte, 64)
 	_, _ = rand.Read(header)
 	binary.BigEndian.PutUint32(header[56:], 0xdddddddd)
+	binary.LittleEndian.PutUint16(header[60:], 1) // before encryption, as the clients do
 	key := sha256.Sum256(append(append([]byte(nil), header[8:40]...), s.fakeTLS.secret.ObfuscationKey()...))
 	block, _ := aes.NewCipher(key[:])
 	sealed := make([]byte, 64)
 	cipher.NewCTR(block, header[40:56]).XORKeyStream(sealed, header)
 	opening := append(append([]byte(nil), header[:56]...), sealed[56:]...)
-	binary.LittleEndian.PutUint16(opening[60:], 1)
 	wire := append([]byte{0x14, 0x03, 0x03, 0x00, 0x01, 0x01}, faketls.Wrap(opening)...)
 
 	for _, cut := range []int{3, 6 + 3, 6 + 5 + 10} {
