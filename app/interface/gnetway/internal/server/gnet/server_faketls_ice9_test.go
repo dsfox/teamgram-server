@@ -329,14 +329,15 @@ func TestAHelloLetInBeforeARestartIsAReplayAfterIt(t *testing.T) {
 	}
 }
 
-// A replay long after the clock window, its time moved to now, is still known.
+// A replay long after the clock window - a month - its time moved to then, is
+// still known: the guard forgets nothing for its age.
 func TestARecordedHelloIsAReplayLongAfterItsWindow(t *testing.T) {
 	s := &Server{fakeTLS: testFront(t, "")}
 	hello := testHello(t, s.fakeTLS.secret.ObfuscationKey())
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
-	later := time.Now().Add(3 * time.Hour)
+	later := time.Now().Add(30 * 24 * time.Hour)
 	s.fakeTLS.now = func() time.Time { return later }
 	parsed, err := s.fakeTLS.secret.Verify(hello, time.Now())
 	if err != nil {
@@ -347,7 +348,7 @@ func TestARecordedHelloIsAReplayLongAfterItsWindow(t *testing.T) {
 	binary.LittleEndian.PutUint32(replayed[39:], binary.LittleEndian.Uint32(replayed[39:])^was^uint32(later.Unix()))
 	c := &tlsConn{in: replayed}
 	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
-		t.Fatalf("three hours on: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+		t.Fatalf("a month on: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
 

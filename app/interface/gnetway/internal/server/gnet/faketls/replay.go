@@ -9,26 +9,27 @@ import (
 	"time"
 )
 
-// ReplayGuard remembers the randoms of hellos it let in, for as long as the
-// clock window would accept them again. A censor that records a client's
-// hello and sends it back to see who answers is refused, and lands on the
-// fallback site like any other stranger.
+// ReplayGuard remembers the randoms of hellos it let in. A censor that records
+// a client's hello and sends it back to see who answers is refused, and lands
+// on the fallback site like any other stranger.
+//
+// Nothing is forgotten for its age: the time a hello carries is outside the
+// HMAC, so no clock window keeps a replay out, however late. Only the count
+// is bounded; past it the oldest go first.
 //
 // A random is remembered by its first 28 bytes, the part the HMAC covers: the
 // last four are the client's time XORed with the HMAC, and anybody who
 // recorded a hello can move that time without the key - the same hello with
 // another time is still the same hello.
 //
-// The randoms are kept in arrival order too, so forgetting what the window no
-// longer covers costs only what it forgets. The number held is bounded; past
-// it the oldest go first. Refusing new hellos instead would let anybody who
-// holds the secret - and every client does - switch fake TLS off for
-// everyone by sending enough of them.
+// The randoms are kept in arrival order too, so evicting the oldest costs
+// only what it evicts. Refusing new hellos when full instead would let
+// anybody who holds the secret - and every client does - switch fake TLS off
+// for everyone by sending enough of them.
 type ReplayGuard struct {
-	mu     sync.Mutex
-	seen   map[[signedLength]byte]time.Time
-	order  []seenRandom
-	window time.Duration
+	mu    sync.Mutex
+	seen  map[[signedLength]byte]time.Time
+	order []seenRandom
 }
 
 type seenRandom struct {
@@ -41,8 +42,8 @@ const (
 	signedLength  = 28
 )
 
-func NewReplayGuard(window time.Duration) *ReplayGuard {
-	return &ReplayGuard{seen: make(map[[signedLength]byte]time.Time), window: window}
+func NewReplayGuard() *ReplayGuard {
+	return &ReplayGuard{seen: make(map[[signedLength]byte]time.Time)}
 }
 
 // Fresh records a random and says whether it was new.
@@ -51,9 +52,6 @@ func (g *ReplayGuard) Fresh(whole [randomLength]byte, now time.Time) bool {
 	copy(random[:], whole[:signedLength])
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for len(g.order) > 0 && now.Sub(g.order[0].at) > g.window {
-		g.drop()
-	}
 	if _, ok := g.seen[random]; ok {
 		return false
 	}
@@ -113,9 +111,9 @@ func (g *ReplayGuard) SaveTo(path string) error {
 	return os.Rename(temporary.Name(), path)
 }
 
-// LoadFrom takes back what SaveTo wrote, less what the window no longer
-// covers, and says how many randoms it holds. A missing file is an empty one.
-func (g *ReplayGuard) LoadFrom(path string, now time.Time) (int, error) {
+// LoadFrom takes back what SaveTo wrote and says how many randoms it holds.
+// A missing file is an empty one.
+func (g *ReplayGuard) LoadFrom(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return 0, nil
@@ -132,8 +130,8 @@ func (g *ReplayGuard) LoadFrom(path string, now time.Time) (int, error) {
 		var random [signedLength]byte
 		copy(random[:], data[:signedLength])
 		at := time.Unix(int64(binary.LittleEndian.Uint64(data[signedLength:savedLength])), 0)
-		if now.Sub(at) > g.window || len(g.order) >= maxRemembered {
-			continue
+		if len(g.order) >= maxRemembered {
+			break
 		}
 		if _, ok := g.seen[random]; !ok {
 			g.seen[random] = at

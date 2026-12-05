@@ -41,10 +41,6 @@ const (
 	maxSplicedBytes = 1 << 20
 	// How long the end of the site's answer may take to leave.
 	fallbackDrainTimeout = 30 * time.Second
-	// How long a hello is remembered. Far past the clock window on purpose:
-	// the time a hello carries can be moved without the key, so the window
-	// alone keeps nothing out. The guard's bound holds the memory.
-	seenFor = 24 * time.Hour
 )
 
 // fakeTLSFront is the server's half: the secret, the replay guard and where
@@ -86,7 +82,7 @@ func fakeTLSFromEnvironment() *fakeTLSFront {
 func newFakeTLSFront(secret *faketls.Secret, fallback string) *fakeTLSFront {
 	return &fakeTLSFront{
 		secret:   secret,
-		guard:    faketls.NewReplayGuard(seenFor),
+		guard:    faketls.NewReplayGuard(),
 		fallback: fallback,
 		random:   rand.Reader,
 		now:      time.Now,
@@ -97,7 +93,7 @@ func newFakeTLSFront(secret *faketls.Secret, fallback string) *fakeTLSFront {
 // taken back now.
 func (f *fakeTLSFront) useSeenFile(path string) {
 	f.seenFile = path
-	held, err := f.guard.LoadFrom(path, f.now())
+	held, err := f.guard.LoadFrom(path)
 	if err != nil {
 		logx.Errorf("fake TLS: the seen randoms in %s could not be read, starting from none: %v", path, err)
 		return

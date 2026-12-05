@@ -165,7 +165,7 @@ func TestStrangersAreRefused(t *testing.T) {
 }
 
 func TestAHelloIsLetInOnce(t *testing.T) {
-	guard := faketls.NewReplayGuard(20 * time.Minute)
+	guard := faketls.NewReplayGuard()
 	var random [32]byte
 	_, _ = rand.Read(random[:])
 	now := time.Now()
@@ -175,16 +175,16 @@ func TestAHelloIsLetInOnce(t *testing.T) {
 	if guard.Fresh(random, now.Add(time.Minute)) {
 		t.Fatal("the same hello was let in twice")
 	}
-	if !guard.Fresh(random, now.Add(30*time.Minute)) {
-		t.Fatal("a random past the window is still held")
+	if guard.Fresh(random, now.Add(365*24*time.Hour)) {
+		t.Fatal("a year on, the same hello was let in: its age is no reason to forget it")
 	}
 }
 
 // The guard is bounded, and past its limit the oldest goes: a flood of fresh
 // hellos from one holder of the secret does not lock everybody else out.
-// What the window no longer covers is forgotten.
+// Nothing goes for its age.
 func TestTheReplayGuardHoldsABoundedNumber(t *testing.T) {
-	guard := faketls.NewReplayGuard(20 * time.Minute)
+	guard := faketls.NewReplayGuard()
 	now := time.Now()
 	random := func(i int) (r [32]byte) {
 		binary.LittleEndian.PutUint32(r[:], uint32(i))
@@ -204,8 +204,8 @@ func TestTheReplayGuardHoldsABoundedNumber(t *testing.T) {
 	if guard.Size() != 1<<16 {
 		t.Fatalf("%d randoms held, want the limit", guard.Size())
 	}
-	if !guard.Fresh(random(1<<21), now.Add(25*time.Minute)) || guard.Size() != 1 {
-		t.Fatalf("the window passed and %d randoms are still held", guard.Size())
+	if guard.Fresh(random(1<<16-1), now.Add(365*24*time.Hour)) {
+		t.Fatal("a year on, a remembered hello was let in")
 	}
 }
 
