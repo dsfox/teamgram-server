@@ -121,15 +121,15 @@ func (f *fakeTLSFront) saveSeen() error {
 		_ = f.seenAppend.Close()
 		f.seenAppend = nil
 	}
-	if err := f.guard.SaveTo(f.seenFile); err != nil {
-		return err
-	}
+	saved := f.guard.SaveTo(f.seenFile)
+	// Appended to whatever file is there, whether or not the rewrite went:
+	// a rewrite that cannot be made must not stop the appending too.
 	appendTo, err := os.OpenFile(f.seenFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
-		return err
+		return errors.Join(saved, err)
 	}
 	f.seenAppend = appendTo
-	return nil
+	return saved
 }
 
 // noteSeen appends a random the guard just let in.

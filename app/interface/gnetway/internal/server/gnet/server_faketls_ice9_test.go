@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -489,5 +490,57 @@ func TestAHelloLetInBeforeAKillIsAReplayAfterIt(t *testing.T) {
 	c := &tlsConn{in: append([]byte(nil), hello...)}
 	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after the kill: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// A kill in the middle of an append leaves a torn record at the end of the
+// file. The whole records before it still count; the torn one is dropped.
+func TestATornTailDoesNotForgetTheRest(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "seen")
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	torn, err := os.OpenFile(seen, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = torn.Write([]byte{1, 2, 3, 4, 5, 6, 7})
+	torn.Close()
+
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("after a torn tail: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+// When the file cannot be rewritten - no room for the temporary file beside
+// it - what is let in is still appended to it.
+func TestAFailedRewriteStillAppends(t *testing.T) {
+	dir := t.TempDir()
+	seen := filepath.Join(dir, "seen")
+	if err := os.WriteFile(seen, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	before := testFront(t, "")
+	before.useSeenFile(seen)
+	hello := testHello(t, before.secret.ObfuscationKey())
+	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+
+	after := testFront(t, "")
+	after.useSeenFile(seen)
+	c := &tlsConn{in: append([]byte(nil), hello...)}
+	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+		t.Fatalf("with the rewrite failing: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }

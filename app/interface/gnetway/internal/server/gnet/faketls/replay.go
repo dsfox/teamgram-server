@@ -2,7 +2,6 @@ package faketls
 
 import (
 	"encoding/binary"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -120,7 +119,8 @@ func (g *ReplayGuard) SaveTo(path string) error {
 
 // LoadFrom takes back what SaveTo wrote, and what was appended after it, and
 // says how many randoms it holds; of more than it may hold, the newest. A
-// missing file is an empty one.
+// missing file is an empty one, and a record torn at the end - a kill in the
+// middle of an append - is dropped without losing the whole ones before it.
 func (g *ReplayGuard) LoadFrom(path string) (int, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -129,9 +129,7 @@ func (g *ReplayGuard) LoadFrom(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(data)%savedLength != 0 {
-		return 0, fmt.Errorf("faketls: %s is not a list of seen randoms (%d bytes)", path, len(data))
-	}
+	data = data[:len(data)-len(data)%savedLength]
 	if extra := len(data)/savedLength - maxRemembered; extra > 0 {
 		data = data[extra*savedLength:]
 	}
