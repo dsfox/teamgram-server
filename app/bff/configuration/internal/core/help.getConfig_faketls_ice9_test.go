@@ -20,7 +20,8 @@ func plainOption() *mtproto.DcOption {
 // With the secret set, each plain address of this datacenter gets a fake-TLS
 // twin, first (Android dials from the start) and last (iOS picks the last of
 // equally untried ones), and the plain one stays in between to fall back on.
-// The twin is on its own port: Android keeps one address per ip:port.
+// The twin keeps the port and the plain address moves to 5222: Android keeps
+// one address per ip:port.
 func TestTheFakeTLSSecretGoesOutBesideThePlainAddress(t *testing.T) {
 	config = mtproto.TLConfig{Data2: &mtproto.Config{ThisDc: 1, DcOptions: []*mtproto.DcOption{plainOption()}}}
 	t.Setenv("ICE9_FAKETLS_SECRET", fakeTLSSecretHex)
@@ -37,9 +38,9 @@ func TestTheFakeTLSSecretGoesOutBesideThePlainAddress(t *testing.T) {
 		if !bytes.Equal(got.GetSecret(), wantSecret) {
 			t.Errorf("address %d carries secret %x, want %x", i, got.GetSecret(), wantSecret)
 		}
-		wantPort := int32(10443)
+		wantPort := int32(5222)
 		if wantSecret != nil {
-			wantPort = 5222
+			wantPort = 10443
 		}
 		if got.GetIpAddress() != "5.23.53.210" || got.GetPort() != wantPort || got.GetId() != 1 {
 			t.Errorf("address %d is dc%d %s:%d", i, got.GetId(), got.GetIpAddress(), got.GetPort())
@@ -74,11 +75,12 @@ func TestNoFakeTLSWithoutAUsableSecret(t *testing.T) {
 
 // Android keeps the first address of each ip:port and drops the rest: the
 // plain address must not share its port with the twin, or Android has no way
-// back. Told to put the twin on the plain port, the server hands out none.
+// back. Told to move the plain address onto its own port, the server hands
+// out no twin.
 func TestTheTwinNeverSharesThePlainAddressesPort(t *testing.T) {
 	config = mtproto.TLConfig{Data2: &mtproto.Config{ThisDc: 1, DcOptions: []*mtproto.DcOption{plainOption()}}}
 	t.Setenv("ICE9_FAKETLS_SECRET", fakeTLSSecretHex)
-	t.Setenv("ICE9_FAKETLS_PORT", "10443")
+	t.Setenv("ICE9_FAKETLS_PLAIN_PORT", "10443")
 
 	adoptFakeTLSFromEnvironment()
 

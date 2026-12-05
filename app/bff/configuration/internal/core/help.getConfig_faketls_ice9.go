@@ -19,10 +19,11 @@ import (
 // path that breaks it - falls back to it, and taking the secret out of the
 // environment takes every client back on the next config poll.
 //
-// The twin is on another port of the same gateway (ICE9_FAKETLS_PORT, 5222
-// unless said): Android keeps one address per ip:port and drops the rest
-// (ConnectionsManager addAddressAndPort), so a twin on the plain address's
-// own port would leave it nothing to fall back on.
+// The twin keeps the address's own port (10443, the owner's choice of 4 Dec)
+// and the plain address moves to the gateway's other port
+// (ICE9_FAKETLS_PLAIN_PORT, 5222 unless said): Android keeps one address per
+// ip:port and drops the rest (ConnectionsManager addAddressAndPort), so the
+// two must not share a port, or it would have nothing to fall back on.
 //
 // The order is for the two clients' different habits: Android dials its list
 // from the start, iOS picks among equally untried addresses from the end
@@ -39,24 +40,26 @@ func adoptFakeTLSFromEnvironment() {
 		return
 	}
 
-	port, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ICE9_FAKETLS_PORT")))
+	port, err := strconv.Atoi(strings.TrimSpace(os.Getenv("ICE9_FAKETLS_PLAIN_PORT")))
 	if err != nil || port <= 0 || port > 65535 {
 		port = 5222
 	}
 
-	var plain, twins []*mtproto.DcOption
+	var plain, moved, twins []*mtproto.DcOption
 	for _, option := range config.GetDcOptions() {
 		if option.GetId() != config.GetThisDc() || len(option.GetSecret()) > 0 || option.GetCdn() || option.GetMediaOnly() {
 			continue
 		}
 		if option.GetPort() == int32(port) {
-			logx.Errorf("ICE9_FAKETLS_PORT %d is the plain address's own port: Android would keep only one of them; no twin", port)
+			logx.Errorf("ICE9_FAKETLS_PLAIN_PORT %d is the address's own port: Android would keep only one of them; no twin", port)
 			continue
 		}
 		twin := proto.Clone(option).(*mtproto.DcOption)
 		twin.Secret = secret
-		twin.Port = int32(port)
+		elsewhere := proto.Clone(option).(*mtproto.DcOption)
+		elsewhere.Port = int32(port)
 		plain = append(plain, option)
+		moved = append(moved, elsewhere)
 		twins = append(twins, twin)
 	}
 	if len(twins) == 0 {
@@ -69,9 +72,9 @@ func adoptFakeTLSFromEnvironment() {
 			others = append(others, option)
 		}
 	}
-	options := append(append(append(append([]*mtproto.DcOption{}, twins...), plain...), others...), twins...)
+	options := append(append(append(append([]*mtproto.DcOption{}, twins...), moved...), others...), twins...)
 	config.SetDcOptions(options)
-	logx.Infof("help.getConfig hands out %d address(es) in fake TLS as well, on port %d, for %s", len(twins), port, secret[17:])
+	logx.Infof("help.getConfig hands out %d address(es) in fake TLS, the plain one moved to port %d, for %s", len(twins), port, secret[17:])
 }
 
 func containsOption(options []*mtproto.DcOption, wanted *mtproto.DcOption) bool {
