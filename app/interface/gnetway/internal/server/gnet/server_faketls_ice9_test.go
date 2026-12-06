@@ -128,7 +128,7 @@ func testHello(t *testing.T, key []byte) []byte {
 }
 
 func TestAHelloUnderOurSecretIsAnsweredOnTheMTProtoPort(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "")}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
 	key := s.fakeTLS.secret.ObfuscationKey()
 	hello := testHello(t, key)
 	ctx := newConnContext()
@@ -186,7 +186,7 @@ func TestAHelloNotOursGoesToTheRealSite(t *testing.T) {
 		_, _ = peer.Write([]byte("HTTP/1.1 200 OK\r\n\r\nice9"))
 	}()
 
-	s := &Server{fakeTLS: testFront(t, site.Addr().String())}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, site.Addr().String())}
 	stranger := testHello(t, bytes.Repeat([]byte{0x42}, 16))
 	ctx := newConnContext()
 	c := &tlsConn{in: append([]byte(nil), stranger...)}
@@ -216,7 +216,7 @@ func TestAHelloNotOursGoesToTheRealSite(t *testing.T) {
 }
 
 func TestOtherOpeningsAreLeftToTheOrdinaryTransports(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "")}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
 	// A plain obfuscated header that happens to begin like a TLS record but
 	// whose handshake length does not agree with it.
 	lookalike := append([]byte{0x16, 0x03, 0x01, 0x30, 0x00, 0x01, 0x00, 0x00, 0x07}, make([]byte, 55)...)
@@ -279,7 +279,7 @@ func (c *tlsConn) isClosed() bool {
 // not get the gateway to hold all of it: past maxSplicedBytes it is closed.
 func TestAStrangerIsRelayedAMegabyteAtMost(t *testing.T) {
 	address, _ := site(t, bytes.Repeat([]byte{'x'}, 3*maxSplicedBytes), false)
-	s := &Server{fakeTLS: testFront(t, address)}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, address)}
 	c := &tlsConn{in: testHello(t, bytes.Repeat([]byte{0x42}, 16))}
 	if handled, action := s.fakeTLSIn(newConnContext(), c); !handled || action != gnet.None {
 		t.Fatalf("handled %v, action %v", handled, action)
@@ -296,7 +296,7 @@ func TestAStrangerIsRelayedAMegabyteAtMost(t *testing.T) {
 // as a real site's would - after its answer has gone out, not under it.
 func TestTheSiteClosingClosesTheConnectionAfterItsAnswer(t *testing.T) {
 	address, _ := site(t, []byte("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nbye"), true)
-	s := &Server{fakeTLS: testFront(t, address)}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, address)}
 	c := &tlsConn{in: testHello(t, bytes.Repeat([]byte{0x42}, 16))}
 	s.fakeTLSIn(newConnContext(), c)
 	if !waitFor(c.isClosed) {
@@ -314,7 +314,7 @@ func TestAHelloLetInBeforeARestartIsAReplayAfterIt(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen")
 	before := testFront(t, "")
 	before.useSeenFile(seen)
-	s := &Server{fakeTLS: before}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}
 	hello := testHello(t, before.secret.ObfuscationKey())
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
@@ -326,7 +326,7 @@ func TestAHelloLetInBeforeARestartIsAReplayAfterIt(t *testing.T) {
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after the restart: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -334,7 +334,7 @@ func TestAHelloLetInBeforeARestartIsAReplayAfterIt(t *testing.T) {
 // A replay long after the clock window - a month - its time moved to then, is
 // still known: the guard forgets nothing for its age.
 func TestARecordedHelloIsAReplayLongAfterItsWindow(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "")}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
 	hello := testHello(t, s.fakeTLS.secret.ObfuscationKey())
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
@@ -357,7 +357,7 @@ func TestARecordedHelloIsAReplayLongAfterItsWindow(t *testing.T) {
 // The 65th stranger at the site at once is closed instead of spliced, and a
 // splice that ends gives its place back.
 func TestNoMoreThanMaxSplicesStrangersAreAtTheSite(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "127.0.0.1:1")}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "127.0.0.1:1")}
 	s.fakeTLS.splices.Store(maxSplices)
 	stranger := testHello(t, bytes.Repeat([]byte{0x42}, 16))
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), stranger...)}); !handled || action != gnet.Close {
@@ -391,7 +391,7 @@ func TestNoMoreThanMaxSplicesStrangersAreAtTheSite(t *testing.T) {
 // not ours, so it goes to the site rather than to the MTProto codecs.
 func TestAHelloOfAnotherRecordVersionGoesToTheSite(t *testing.T) {
 	address, received := site(t, []byte("HTTP/1.1 200 OK\r\n\r\n"), true)
-	s := &Server{fakeTLS: testFront(t, address)}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, address)}
 	hello := testHello(t, make([]byte, 16))
 	hello[2] = 0x03
 	c := &tlsConn{in: append([]byte(nil), hello...)}
@@ -412,7 +412,7 @@ func TestAHelloOfAnotherRecordVersionGoesToTheSite(t *testing.T) {
 // only part of a record header, and gnet's Discard(0) would throw it away.
 // Large messages - file uploads - arrive this way.
 func TestARecordSplitAcrossReadsIsKeptWhole(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "")}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
 	ctx := newConnContext()
 	c := &tlsConn{in: testHello(t, s.fakeTLS.secret.ObfuscationKey())}
 	if handled, action := s.fakeTLSIn(ctx, c); !handled || action != gnet.None {
@@ -450,7 +450,7 @@ func TestARecordSplitAcrossReadsIsKeptWhole(t *testing.T) {
 // outside what the HMAC covers: a recorded hello with a bit of its time
 // flipped still verifies. It is the same hello, and is refused as a replay.
 func TestARecordedHelloWithItsTimeChangedIsStillAReplay(t *testing.T) {
-	s := &Server{fakeTLS: testFront(t, "")}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
 	hello := testHello(t, s.fakeTLS.secret.ObfuscationKey())
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
@@ -480,7 +480,7 @@ func TestAHelloLetInBeforeAKillIsAReplayAfterIt(t *testing.T) {
 	seen := filepath.Join(t.TempDir(), "seen")
 	before := testFront(t, "")
 	before.useSeenFile(seen)
-	s := &Server{fakeTLS: before}
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}
 	hello := testHello(t, before.secret.ObfuscationKey())
 	if handled, action := s.fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
@@ -489,7 +489,7 @@ func TestAHelloLetInBeforeAKillIsAReplayAfterIt(t *testing.T) {
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after the kill: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -501,7 +501,7 @@ func TestATornTailDoesNotForgetTheRest(t *testing.T) {
 	before := testFront(t, "")
 	before.useSeenFile(seen)
 	hello := testHello(t, before.secret.ObfuscationKey())
-	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
 	torn, err := os.OpenFile(seen, os.O_WRONLY|os.O_APPEND, 0)
@@ -514,7 +514,7 @@ func TestATornTailDoesNotForgetTheRest(t *testing.T) {
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after a torn tail: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -534,14 +534,14 @@ func TestAFailedRewriteStillAppends(t *testing.T) {
 	before := testFront(t, "")
 	before.useSeenFile(seen)
 	hello := testHello(t, before.secret.ObfuscationKey())
-	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
 
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("with the rewrite failing: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -561,13 +561,13 @@ func TestAppendsAfterATornTailLineUp(t *testing.T) {
 	before := testFront(t, "")
 	before.useSeenFile(seen)
 	hello := testHello(t, before.secret.ObfuscationKey())
-	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after a torn tail and a failed rewrite: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -579,7 +579,7 @@ func TestAnUnreadableFileIsNotWrittenOver(t *testing.T) {
 	before := testFront(t, "")
 	before.useSeenFile(seen)
 	hello := testHello(t, before.secret.ObfuscationKey())
-	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
 	if err := os.Chmod(seen, 0o200); err != nil {
@@ -597,7 +597,7 @@ func TestAnUnreadableFileIsNotWrittenOver(t *testing.T) {
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after a start that could not read the file: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -626,13 +626,13 @@ func TestAShortAppendIsCutBack(t *testing.T) {
 	readOnly.Close()
 
 	hello := testHello(t, before.secret.ObfuscationKey())
-	if handled, action := (&Server{fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: before}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after a short append: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
 	}
 }
@@ -679,13 +679,48 @@ func TestASeenFileThatCouldNotBeOpenedIsTriedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	hello := testHello(t, front.secret.ObfuscationKey())
-	if handled, action := (&Server{fakeTLS: front}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: front}).fakeTLSIn(newConnContext(), &tlsConn{in: append([]byte(nil), hello...)}); !handled || action != gnet.None {
 		t.Fatalf("the hello: handled %v, action %v", handled, action)
 	}
 	after := testFront(t, "")
 	after.useSeenFile(seen)
 	c := &tlsConn{in: append([]byte(nil), hello...)}
-	if handled, action := (&Server{fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
+	if handled, action := (&Server{timeoutWheel: newTimeoutWheel(), fakeTLS: after}).fakeTLSIn(newConnContext(), c); !handled || action != gnet.Close || c.out.Len() != 0 {
 		t.Fatalf("after the file could be opened: handled %v, action %v, %d bytes answered", handled, action, c.out.Len())
+	}
+}
+
+func (c *tlsConn) ConnId() int64 { return 1 }
+
+// The clients send their hello the moment they connect, before a byte of
+// MTProto: a hello alone is not the connection speaking. A pooled connection
+// the client opens and abandons is reaped after the silent timeout, not kept
+// for the idle one and then logged as "closed under a live client".
+func TestAHelloAloneIsNotTraffic(t *testing.T) {
+	s := &Server{timeoutWheel: newTimeoutWheel(), fakeTLS: testFront(t, "")}
+	ctx := newConnContext()
+	c := &tlsConn{in: testHello(t, s.fakeTLS.secret.ObfuscationKey())}
+	// What trafficIn does before onTcpData sees the hello: marked as spoken,
+	// and moved in the wheel to the idle deadline.
+	ctx.spoke = true
+	ctx.closeDate = s.CachedNow() + kIdleTimeout
+	s.timeoutWheel.Add(c.ConnId(), ctx.closeDate)
+	if handled, action := s.fakeTLSIn(ctx, c); !handled || action != gnet.None {
+		t.Fatalf("the hello: handled %v, action %v", handled, action)
+	}
+	if ctx.spoke {
+		t.Fatal("a hello alone marked the connection as having spoken")
+	}
+	if left := ctx.closeDate - s.CachedNow(); left > kSilentConnTimeout {
+		t.Fatalf("a hello alone keeps the connection %d s, more than the silent %d", left, kSilentConnTimeout)
+	}
+	// And the wheel, which is what closes it, has it in the silent slot.
+	expired := s.timeoutWheel.ExpireSlot(ctx.closeDate)
+	found := false
+	for _, id := range expired {
+		found = found || id == c.ConnId()
+	}
+	if !found {
+		t.Fatalf("the wheel does not expire the connection at its silent deadline: %v", expired)
 	}
 }

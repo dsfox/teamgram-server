@@ -294,9 +294,23 @@ func (s *Server) fakeTLSIn(ctx *connContext, c gnet.Conn) (handled bool, action 
 	logx.Infof("conn(%s) fake-TLS hello accepted: %d bytes, sent %s ago, answered with %d",
 		c, length, s.fakeTLS.now().Sub(hello.Time).Round(time.Second), len(answer))
 	if c.InboundBuffered() == 0 {
+		s.stillSilent(c, ctx)
 		return true, gnet.None
 	}
 	return true, s.onFakeTLSData(ctx, c)
+}
+
+// stillSilent undoes what trafficIn did for a hello that came alone. The
+// clients send it the moment they connect, before any MTProto: a pooled
+// connection opened and abandoned has said nothing yet, and is reaped after
+// the silent timeout, not kept for the idle one and then logged as a
+// connection closed under a live client. Its first MTProto bytes count as
+// traffic as usual.
+func (s *Server) stillSilent(c gnet.Conn, ctx *connContext) {
+	ctx.spoke = false
+	oldCloseDate := ctx.closeDate
+	ctx.closeDate = s.CachedNow() + kSilentConnTimeout
+	s.timeoutWheel.Move(c.ConnId(), oldCloseDate, ctx.closeDate)
 }
 
 // onFakeTLSData is onTcpData for a connection that opened with our hello:
