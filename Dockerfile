@@ -59,4 +59,5 @@ COPY server/deploy/mysql-init/ /app/deploy/mysql-init/
 COPY server/deploy/sql-patches/ /app/deploy/sql-patches/
 COPY server/deploy/check-mtproto.py /app/deploy/check-mtproto.py
 RUN chmod +x /app/docker/entrypoint.sh /app/deploy/mysql-init/*.sh
-ENTRYPOINT /app/docker/entrypoint.sh
+# ice9: exec form, so the entrypoint is PID 1 and hears SIGTERM (#320)
+ENTRYPOINT ["/app/docker/entrypoint.sh"]

@@ -38,6 +38,7 @@
 # createConfigs
 
 cd /app/bin
+trap 'exec bash /app/docker/stop-in-order-ice9.sh' TERM INT # ice9: stop the services in order (#320)
 ./runall-docker.sh
 
-tail -f /dev/null
+tail -f /dev/null & wait $! # ice9: wait, so the trap runs (#320)
