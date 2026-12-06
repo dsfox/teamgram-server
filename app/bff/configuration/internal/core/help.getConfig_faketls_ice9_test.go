@@ -96,3 +96,28 @@ func TestTheTwinNeverSharesThePlainAddressesPort(t *testing.T) {
 		t.Fatalf("%d addresses, want the plain one alone", len(config.GetDcOptions()))
 	}
 }
+
+// A phone behind a SOCKS5 proxy without a secret mixes the address's secret
+// into its keys but sends no TLS hello, which the gateway closes; and Android
+// behind any proxy dials the first static address only (Datacenter.cpp
+// getCurrentAddress). The twin is therefore not static: behind a proxy
+// Android reaches the plain address, which stays static.
+func TestBehindAProxyThePlainAddressIsTheStaticOne(t *testing.T) {
+	config = mtproto.TLConfig{Data2: &mtproto.Config{ThisDc: 1, DcOptions: []*mtproto.DcOption{plainOption()}}}
+	t.Setenv("ICE9_FAKETLS_SECRET", fakeTLSSecretHex)
+
+	adoptFakeTLSFromEnvironment()
+
+	var firstStatic *mtproto.DcOption
+	for _, option := range config.GetDcOptions() {
+		if option.GetStatic() && firstStatic == nil {
+			firstStatic = option
+		}
+		if len(option.GetSecret()) > 0 && option.GetStatic() {
+			t.Errorf("the twin on port %d is static", option.GetPort())
+		}
+	}
+	if firstStatic == nil || len(firstStatic.GetSecret()) > 0 || firstStatic.GetPort() != 5222 {
+		t.Fatalf("the first static address is %v, want the plain one on 5222", firstStatic)
+	}
+}

@@ -56,6 +56,10 @@ func adoptFakeTLSFromEnvironment() {
 		}
 		twin := proto.Clone(option).(*mtproto.DcOption)
 		twin.Secret = secret
+		// Not static: Android behind a proxy dials the first static address
+		// only, and behind a SOCKS5 proxy without a secret neither client
+		// sends the hello this address needs. It reaches the plain one.
+		twin.Static = false
 		elsewhere := proto.Clone(option).(*mtproto.DcOption)
 		elsewhere.Port = int32(port)
 		plain = append(plain, option)
