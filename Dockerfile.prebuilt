@@ -19,4 +19,5 @@ RUN apt update -y && apt install -y ffmpeg psmisc && apt-get clean
 WORKDIR /app
 COPY teamgramd/ /app/
 RUN chmod +x /app/docker/entrypoint.sh /app/bin/*
-ENTRYPOINT /app/docker/entrypoint.sh
+# Exec form: the entrypoint is PID 1 and stops the services in order (#320).
+ENTRYPOINT ["/app/docker/entrypoint.sh"]
