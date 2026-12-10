@@ -159,7 +159,7 @@ func (s *Server) onHttpHandshake(ctx *connContext, c gnet.Conn, body []byte) {
 		connId := c.ConnId()
 		if err := s.pool.Submit(func() {
 			serverDHParams, err := s.httpOnReqDHParams(state, request)
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				if err != nil {
 					logx.Errorf("conn(%s) HTTP onReqDHParams error: %v", c, err)
 					_, _ = c.Write(httpcodec.FormatResponse(nil))
@@ -193,7 +193,7 @@ func (s *Server) onHttpHandshake(ctx *connContext, c gnet.Conn, body []byte) {
 		connId := c.ConnId()
 		if err := s.pool.Submit(func() {
 			dhGen := s.httpOnSetClientDHParams(state, request)
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				if dhGen == nil {
 					_, _ = c.Write(httpcodec.FormatResponse(nil))
 				} else {
@@ -256,7 +256,7 @@ func (s *Server) onHttpEncryptedMessage(ctx *connContext, c gnet.Conn, authKeyId
 			})
 			if err != nil {
 				logx.Errorf("conn(%s) HTTP sessionQueryAuthKey error: %v", c, err)
-				s.eng.Trigger(connId, func(c gnet.Conn) {
+				s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 					var (
 						errPayload = make([]byte, 4)
 						code       = int32(-404)
@@ -272,7 +272,7 @@ func (s *Server) onHttpEncryptedMessage(ctx *connContext, c gnet.Conn, authKeyId
 			s.PutAuthKey(key)
 			ak := newAuthKeyUtil(key)
 
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				if ctx2, _ := c.Context().(*connContext); ctx2 != nil {
 					ctx2.putAuthKey(ak)
 					s.doHttpEncryptedMessage(ctx2, c, ak, bodyClone)
@@ -320,7 +320,7 @@ func (s *Server) doHttpEncryptedMessage(ctx *connContext, c gnet.Conn, authKey *
 		})
 		if err != nil {
 			logx.Errorf("conn(%s) HTTP SendHttpData error: %v", c, err)
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				_, _ = c.Write(httpcodec.FormatErrorResponse(502, "Bad Gateway"))
 				if ctx2, _ := c.Context().(*connContext); ctx2 != nil {
 					ctx2.httpCodec.Reset()
@@ -339,7 +339,7 @@ func (s *Server) doHttpEncryptedMessage(ctx *connContext, c gnet.Conn, authKey *
 			return append([]byte(nil), x.GetBuf()...)
 		}()
 
-		s.eng.Trigger(connId, func(c gnet.Conn) {
+		s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 			_, _ = c.Write(httpcodec.FormatResponse(resp))
 			if ctx2, _ := c.Context().(*connContext); ctx2 != nil {
 				ctx2.httpCodec.Reset()

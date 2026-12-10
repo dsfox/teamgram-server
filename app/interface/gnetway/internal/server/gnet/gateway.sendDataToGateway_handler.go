@@ -53,7 +53,7 @@ func (s *Server) GatewaySendDataToGateway(ctx context.Context, in *gateway.TLGat
 
 	_ = s.pool.Submit(func() {
 		for _, connId := range connIdList {
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				connCtx, _ := c.Context().(*connContext)
 				if connCtx == nil {
 					logx.WithContext(ctx).Errorf("invalid state - conn(%s) Context() is nil", c)
