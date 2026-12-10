@@ -3,7 +3,6 @@ package gnet
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -355,11 +354,8 @@ func (s *Server) onFakeTLSData(ctx *connContext, c gnet.Conn) (action gnet.Actio
 			return gnet.Close
 		} else if frame == nil {
 			return gnet.None
-		} else if len(frame) < 8 {
-			logx.Errorf("conn(%s) a %d-byte frame under fake TLS", c, len(frame))
-			return gnet.Close
 		}
-		action = s.onMTPRawMessage(ctx, c, int64(binary.LittleEndian.Uint64(frame)), needAck, frame)
+		action = s.onFrame(ctx, c, needAck, frame)
 		if action == gnet.Close {
 			logx.Errorf("conn(%s) onMTPRawMessage under fake TLS - error: action == gnet.Close", c)
 			return

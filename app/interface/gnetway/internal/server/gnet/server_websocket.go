@@ -7,7 +7,6 @@
 package gnet
 
 import (
-	"encoding/binary"
 	"errors"
 
 	"github.com/teamgram/teamgram-server/app/interface/gnetway/internal/server/gnet/codec"
@@ -92,7 +91,7 @@ func (s *Server) onWebsocketData(ctx *connContext, c gnet.Conn) (action gnet.Act
 		//
 		//logx.Infof("conn(%s) recv frame: %s", c, msg2)
 
-		action = s.onMTPRawMessage(ctx, c, int64(binary.LittleEndian.Uint64(frame)), needAck, frame)
+		action = s.onFrame(ctx, c, needAck, frame) // ice9: a frame too short for MTProto is refused first (#315)
 		if action == gnet.Close {
 			return
 		}

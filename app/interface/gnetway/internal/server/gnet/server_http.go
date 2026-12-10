@@ -78,12 +78,12 @@ func (s *Server) onHttpData(ctx *connContext, c gnet.Conn) gnet.Action {
 	}
 
 	// Empty body
-	if len(body) < 8 {
+	authKeyId, err := frameAuthKeyId(body) // ice9: a body too short for MTProto is refused (#315)
+	if err != nil {
+		logx.Errorf("conn(%s) HTTP refused: %v", c, err)
 		_, _ = c.Write(httpcodec.FormatErrorResponse(400, "Bad Request"))
 		return gnet.Close
 	}
-
-	authKeyId := int64(binary.LittleEndian.Uint64(body))
 
 	if authKeyId == 0 {
 		s.onHttpHandshake(ctx, c, body)
