@@ -41,6 +41,9 @@ func nextMessageId(isRpc bool) int64 {
 }
 
 func parseFromIncomingMessage(b []byte) (msgId int64, obj mtproto.TLObject, err error) {
+	if err = refuseBeforeAKey(b); err != nil { // ice9: only the handshake is decoded before a key (#315)
+		return
+	}
 	dBuf := mtproto.GetDecodeBuf(b)
 	defer mtproto.PutDecodeBuf(dBuf)
 
