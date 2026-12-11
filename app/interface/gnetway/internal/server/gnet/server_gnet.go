@@ -43,7 +43,7 @@ import (
 func (s *Server) asyncRunIfError(connId int64, msgId int64, execb func() error, retcb func(c gnet.Conn, msgId int64, err error)) {
 	if err := s.pool.Submit(func() {
 		if err := execb(); err != nil {
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				retcb(c, msgId, err)
 			})
 		}
@@ -55,7 +55,7 @@ func (s *Server) asyncRunIfError(connId int64, msgId int64, execb func() error, 
 func (s *Server) asyncRun(connId int64, execb func() error, retcb func(c gnet.Conn)) {
 	if err := s.pool.Submit(func() {
 		if err := execb(); err == nil {
-			s.eng.Trigger(connId, func(c gnet.Conn) {
+			s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 				retcb(c)
 			})
 		} else {
@@ -75,7 +75,7 @@ func (s *Server) asyncRun2(
 	retcb func(c gnet.Conn, needAck bool, mmsg []byte, in interface{}, err error)) {
 	if err := s.pool.Submit(func() {
 		r, err := execb(kId, mmsg)
-		s.eng.Trigger(connId, func(c gnet.Conn) {
+		s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 			retcb(c, needAck, mmsg, r, err)
 		})
 	}); err != nil {
@@ -101,6 +101,7 @@ func (s *Server) OnShutdown(eng gnet.Engine) {
 // OnOpen fires when a new connection has been opened.
 // The parameter out is the return value which is going to be sent back to the peer.
 func (s *Server) OnOpen(c gnet.Conn) (out []byte, action gnet.Action) {
+	defer s.contain("OnOpen", c, &action) // ice9: a panic closes this connection, not the gateway (#315)
 	logx.Infof("conn opened: conn(%s)", c)
 
 	ctx := newConnContext()
@@ -139,6 +140,7 @@ func (s *Server) OnOpen(c gnet.Conn) (out []byte, action gnet.Action) {
 // OnClose fires when a connection has been closed.
 // The parameter err is the last known connection error.
 func (s *Server) OnClose(c gnet.Conn, err error) (action gnet.Action) {
+	defer s.contain("OnClose", c, nil) // ice9: a panic is logged, not the end of the gateway (#315)
 	logx.Debugf("onConnClosed - conn(%s), err: %v", c, err)
 
 	ctx, _ := c.Context().(*connContext)
@@ -205,6 +207,7 @@ func (s *Server) OnClose(c gnet.Conn, err error) (action gnet.Action) {
 
 // OnTraffic fires when a local socket receives data from the peer.
 func (s *Server) OnTraffic(c gnet.Conn) (action gnet.Action) {
+	defer s.contain("OnTraffic", c, &action) // ice9: a panic closes this connection, not the gateway (#315)
 	ctx := c.Context().(*connContext)
 	s.trafficIn(c, ctx) // ice9: logged, marked as spoken, idle deadline moved
 	if ctx.ppv1 {
@@ -259,6 +262,7 @@ func (s *Server) OnTraffic(c gnet.Conn) (action gnet.Action) {
 // OnTick fires immediately after the engine starts and will fire again
 // following the duration specified by the delay return value.
 func (s *Server) OnTick() (delay time.Duration, action gnet.Action) {
+	defer s.contain("OnTick", nil, nil) // ice9: a panic is logged, not the end of the gateway (#315)
 	s.tickNumber = s.tickNumber + 1
 	if s.tickNumber%5 == 0 {
 		logx.Statf("conn count: %d", s.eng.CountConnections())
@@ -271,7 +275,7 @@ func (s *Server) OnTick() (delay time.Duration, action gnet.Action) {
 	// instead of iterating all connections.
 	expiredConnIds := s.timeoutWheel.ExpireSlot(now)
 	for _, connId := range expiredConnIds {
-		s.eng.Trigger(connId, func(c gnet.Conn) {
+		s.trigger(connId, func(c gnet.Conn) { // ice9: a panic in it closes the connection, not the gateway (#315)
 			ctx, _ := c.Context().(*connContext)
 			if ctx == nil {
 				return
