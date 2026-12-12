@@ -137,3 +137,42 @@ func TestTheFloorIsTheShortestMessage(t *testing.T) {
 		}
 	}
 }
+
+// plainFrame is an unencrypted message: auth key id 0, msg id, length, body.
+func plainFrame(body []byte) []byte {
+	frame := binary.LittleEndian.AppendUint64(nil, 0)
+	frame = binary.LittleEndian.AppendUint64(frame, 1<<32)
+	frame = binary.LittleEndian.AppendUint32(frame, uint32(len(body)))
+	return append(frame, body...)
+}
+
+// Before a key only the handshake is decoded, and a frame the handshake
+// refuses closes its connection (#315). Anything else registered - a
+// msg_container of 2^31-1 messages, gzip_packed, containers nested a million
+// deep - used to be decoded from anybody, and the refusal left the
+// connection open for the next one.
+func TestBeforeAKeyOnlyTheHandshakeIsDecoded(t *testing.T) {
+	s := &Server{}
+	for name, body := range map[string][]byte{
+		"msg_container": binary.LittleEndian.AppendUint32(nil, uint32(int32(mtproto.CRC32_msg_container))),
+		"gzip_packed":   binary.LittleEndian.AppendUint32(nil, uint32(int32(mtproto.CRC32_gzip_packed))),
+		"ping":          binary.LittleEndian.AppendUint32(nil, uint32(int32(mtproto.CRC32_ping))),
+	} {
+		body = append(body, make([]byte, 16)...)
+		if _, _, err := parseFromIncomingMessage(plainFrame(body)[8:]); err == nil || !strings.Contains(err.Error(), "before a key") {
+			t.Errorf("%s before a key: %v, want it refused before decoding", name, err)
+		}
+		frame := plainFrame(body)
+		intermediate := binary.LittleEndian.AppendUint32([]byte{0xee, 0xee, 0xee, 0xee}, uint32(len(frame)))
+		conn := &openConn{tlsConn: &tlsConn{in: append(intermediate, frame...)}, ctx: newConnContext()}
+		if action := survive(t, name, func() gnet.Action { return s.onTcpData(conn.ctx.(*connContext), conn) }); action != gnet.Close {
+			t.Errorf("%s before a key: action %v, want the connection closed", name, action)
+		}
+	}
+	for _, constructor := range []mtproto.TLConstructor{mtproto.CRC32_req_pq, mtproto.CRC32_req_pq_multi, mtproto.CRC32_req_DH_params, mtproto.CRC32_set_client_DH_params, mtproto.CRC32_msgs_ack} {
+		body := append(binary.LittleEndian.AppendUint32(nil, uint32(int32(constructor))), make([]byte, 16)...)
+		if _, _, err := parseFromIncomingMessage(plainFrame(body)[8:]); err != nil && strings.Contains(err.Error(), "before a key") {
+			t.Errorf("%x is the handshake's and was refused: %v", uint32(int32(constructor)), err)
+		}
+	}
+}

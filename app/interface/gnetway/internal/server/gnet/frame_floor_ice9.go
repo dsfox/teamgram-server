@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/teamgram/proto/mtproto"
+
 	"github.com/panjf2000/gnet/v2"
 	"github.com/zeromicro/go-zero/core/logx"
 )
@@ -41,4 +43,29 @@ func (s *Server) onFrame(ctx *connContext, c gnet.Conn, needAck bool, frame []by
 		return gnet.Close
 	}
 	return s.onMTPRawMessage(ctx, c, authKeyId, needAck, frame)
+}
+
+// The messages a connection may send before it has a key: the handshake and
+// acks of its answers (#315). Anything else registered used to be decoded
+// from anybody, and a decoder that believes the sender - a container of 2^31-1
+// messages, gzip_packed, containers nested a million deep - ended the
+// gateway with an error no recover catches.
+var beforeAKey = map[mtproto.TLConstructor]bool{
+	mtproto.CRC32_req_pq:               true,
+	mtproto.CRC32_req_pq_multi:         true,
+	mtproto.CRC32_req_DH_params:        true,
+	mtproto.CRC32_set_client_DH_params: true,
+	mtproto.CRC32_msgs_ack:             true,
+}
+
+// refuseBeforeAKey refuses a plain message - msg id, length, body - that is
+// not the handshake's, before anything decodes it.
+func refuseBeforeAKey(b []byte) error {
+	if len(b) < 16 {
+		return fmt.Errorf("a %d-byte message before a key", len(b))
+	}
+	if constructor := mtproto.TLConstructor(int32(binary.LittleEndian.Uint32(b[12:16]))); !beforeAKey[constructor] {
+		return fmt.Errorf("%08x before a key: only the handshake is decoded before a key", uint32(constructor))
+	}
+	return nil
 }

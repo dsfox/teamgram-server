@@ -559,7 +559,7 @@ func (s *Server) onMTPRawMessage(ctx *connContext, c gnet.Conn, authKeyId int64,
 		}
 	}
 
-	return gnet.None
+	return action // ice9: a frame the handshake refuses closes its connection (#315)
 }
 
 func UnThreadSafeWrite(c gnet.Conn, msg interface{}) error {
